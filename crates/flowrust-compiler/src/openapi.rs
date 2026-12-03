@@ -1,0 +1,369 @@
+use std::collections::BTreeMap;
+
+use crate::ast::*;
+
+/// Genera una especificación OpenAPI 3.1 en formato JSON directamente desde el AST.
+pub fn generate_openapi_json(program: &Program, title: &str, version: &str) -> String {
+    let mut schemas = Vec::new();
+
+    for item in &program.items {
+        if let Item::Struct(s) = &item.node {
+            let is_service = s.fields.iter().any(|f| {
+                let head = type_head(&f.node.ty.node);
+                matches!(
+                    head.as_str(),
+                    "Arc" | "DatabaseConnection" | "Mediator" | "JwtConfig"
+                )
+            });
+            if !is_service {
+                schemas.push(emit_struct_schema(s));
+            }
+        } else if let Item::Enum(e) = &item.node {
+            let unit_names: Vec<String> = e
+                .variants
+                .iter()
+                .filter_map(|v| match v {
+                    EnumVariant::Unit(name) => Some(json_str(name)),
+                    _ => None,
+                })
+                .collect();
+            if unit_names.len() == e.variants.len() && !unit_names.is_empty() {
+                schemas.push(format!(
+                    "    {}: {{ \"type\": \"string\", \"enum\": [{}] }}",
+                    json_str(&e.name),
+                    unit_names.join(", ")
+                ));
+            }
+        }
+    }
+
+    schemas.push(
+        r#"    "ApiError": {
+      "type": "object",
+      "properties": {
+        "codigo": { "type": "string" },
+        "mensaje": { "type": "string" },
+        "detalles": { "type": "object" }
+      },
+      "required": ["codigo", "mensaje"]
+    }"#
+        .to_string(),
+    );
+
+    // Agrupar operaciones por path completo
+    let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for item in &program.items {
+        if let Item::Mod(m) = &item.node
+            && let Some(group_prefix) = find_string_attr(&m.attrs, "group")
+        {
+            for sub in &m.items {
+                if let Item::Function(f) = &sub.node {
+                    for method in ["get", "post", "patch", "delete"] {
+                        if let Some(sub_path) = find_string_attr(&f.sig.attrs, method) {
+                            let full_path = join_paths(&group_prefix, &sub_path);
+                            let op = emit_operation(&m.name, method, f);
+                            paths.entry(full_path).or_default().push(op);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let paths_json = paths
+        .into_iter()
+        .map(|(path, ops)| {
+            format!(
+                "    {}: {{\n{}\n    }}",
+                json_str(&path),
+                ops.join(",\n")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+
+    format!(
+        r#"{{
+  "openapi": "3.1.0",
+  "info": {{
+    "title": {},
+    "version": {}
+  }},
+  "paths": {{
+{}
+  }},
+  "components": {{
+    "securitySchemes": {{
+      "bearerAuth": {{
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }}
+    }},
+    "schemas": {{
+{}
+    }}
+  }}
+}}"#,
+        json_str(title),
+        json_str(version),
+        paths_json,
+        schemas.join(",\n")
+    )
+}
+
+fn emit_struct_schema(s: &StructDecl) -> String {
+    let mut props = Vec::new();
+    let mut required = Vec::new();
+
+    for f in &s.fields {
+        let is_opt = type_head(&f.node.ty.node) == "Option";
+        if !is_opt {
+            required.push(json_str(&f.node.name));
+        }
+
+        let mut schema_fields = type_to_json_schema_parts(&f.node.ty.node);
+        for attr in &f.node.attrs {
+            match attr.node.name.as_str() {
+                "min_len" => {
+                    if let Some(AttrArg::Positional(e)) = attr.node.args.first()
+                        && let Expr::Int(n) = e.node
+                    {
+                        schema_fields.push(format!("\"minLength\": {n}"));
+                    }
+                }
+                "max_len" => {
+                    if let Some(AttrArg::Positional(e)) = attr.node.args.first()
+                        && let Expr::Int(n) = e.node
+                    {
+                        schema_fields.push(format!("\"maxLength\": {n}"));
+                    }
+                }
+                "email" => {
+                    schema_fields.push("\"format\": \"email\"".to_string());
+                }
+                "range" => {
+                    if let (Some(AttrArg::Positional(min_e)), Some(AttrArg::Positional(max_e))) =
+                        (attr.node.args.first(), attr.node.args.get(1))
+                        && let (Expr::Int(min_v), Expr::Int(max_v)) = (&min_e.node, &max_e.node)
+                    {
+                        schema_fields.push(format!("\"minimum\": {min_v}"));
+                        schema_fields.push(format!("\"maximum\": {max_v}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        props.push(format!(
+            "        {}: {{ {} }}",
+            json_str(&f.node.name),
+            schema_fields.join(", ")
+        ));
+    }
+
+    format!(
+        "    {}: {{\n      \"type\": \"object\",\n      \"properties\": {{\n{}\n      }},\n      \"required\": [{}]\n    }}",
+        json_str(&s.name),
+        props.join(",\n"),
+        required.join(", ")
+    )
+}
+
+fn emit_operation(tag: &str, method: &str, f: &FnDecl) -> String {
+    let mut sections = vec![
+        format!("        \"operationId\": {}", json_str(&f.sig.name)),
+        format!("        \"tags\": [{}]", json_str(tag)),
+    ];
+
+    let mut params = Vec::new();
+    let mut request_body: Option<String> = None;
+    let mut has_auth = f.sig.attrs.iter().any(|a| a.node.name == "require_role");
+    let mut has_validation = false;
+
+    for p in &f.sig.params {
+        if let Param::Typed { pattern, ty } = &p.node {
+            let head = type_head(&ty.node);
+            if head == "AuthUser" {
+                has_auth = true;
+            } else if head == "Path" {
+                let pname = pattern_inner_name(pattern).unwrap_or_else(|| "id".to_string());
+                let inner_schema = match &ty.node {
+                    TypeExpr::Named { generics, .. } if !generics.is_empty() => {
+                        type_to_json_schema_parts(&generics[0].node).join(", ")
+                    }
+                    _ => "\"type\": \"string\"".to_string(),
+                };
+                params.push(format!(
+                    "{{ \"name\": {}, \"in\": \"path\", \"required\": true, \"schema\": {{ {} }} }}",
+                    json_str(&pname),
+                    inner_schema
+                ));
+            } else if head == "ValidatedJson" || head == "Json" {
+                if head == "ValidatedJson" {
+                    has_validation = true;
+                }
+                if let TypeExpr::Named { generics, .. } = &ty.node
+                    && let Some(dto_ty) = generics.first()
+                {
+                    let dto_name = type_head(&dto_ty.node);
+                    request_body = Some(format!(
+                        "        \"requestBody\": {{\n          \"required\": true,\n          \"content\": {{ \"application/json\": {{ \"schema\": {{ \"$ref\": \"#/components/schemas/{dto_name}\" }} }} }}\n        }}"
+                    ));
+                }
+            }
+        }
+    }
+
+    if !params.is_empty() {
+        sections.push(format!("        \"parameters\": [{}]", params.join(", ")));
+    }
+    if let Some(rb) = request_body {
+        sections.push(rb);
+    }
+    if has_auth {
+        sections.push("        \"security\": [{ \"bearerAuth\": [] }]".to_string());
+    }
+
+    let ok_status = match method {
+        "post" => "201",
+        "delete" => "204",
+        _ => "200",
+    };
+
+    let mut responses = vec![format!(
+        "          {}: {{ \"description\": \"Success\" }}",
+        json_str(ok_status)
+    )];
+    if has_auth {
+        responses.push("          \"401\": { \"description\": \"Unauthorized\", \"content\": { \"application/json\": { \"schema\": { \"$ref\": \"#/components/schemas/ApiError\" } } } }".to_string());
+        responses.push("          \"403\": { \"description\": \"Forbidden\", \"content\": { \"application/json\": { \"schema\": { \"$ref\": \"#/components/schemas/ApiError\" } } } }".to_string());
+    }
+    if has_validation {
+        responses.push("          \"422\": { \"description\": \"Validation Error\", \"content\": { \"application/json\": { \"schema\": { \"$ref\": \"#/components/schemas/ApiError\" } } } }".to_string());
+    }
+    responses.push("          \"500\": { \"description\": \"Internal Error\", \"content\": { \"application/json\": { \"schema\": { \"$ref\": \"#/components/schemas/ApiError\" } } } }".to_string());
+
+    sections.push(format!(
+        "        \"responses\": {{\n{}\n        }}",
+        responses.join(",\n")
+    ));
+
+    format!("      {}: {{\n{}\n      }}", json_str(method), sections.join(",\n"))
+}
+
+fn type_to_json_schema_parts(ty: &TypeExpr) -> Vec<String> {
+    match ty {
+        TypeExpr::Named { path, generics } => match path.last().map(String::as_str) {
+            Some("int") => vec!["\"type\": \"integer\"".to_string()],
+            Some("float") => vec!["\"type\": \"number\"".to_string()],
+            Some("str") => vec!["\"type\": \"string\"".to_string()],
+            Some("bool") => vec!["\"type\": \"boolean\"".to_string()],
+            Some("Option") => generics
+                .first()
+                .map(|g| type_to_json_schema_parts(&g.node))
+                .unwrap_or_else(|| vec!["\"type\": \"string\"".to_string()]),
+            Some("list") => {
+                let item = generics
+                    .first()
+                    .map(|g| type_to_json_schema_parts(&g.node).join(", "))
+                    .unwrap_or_else(|| "\"type\": \"string\"".to_string());
+                vec![
+                    "\"type\": \"array\"".to_string(),
+                    format!("\"items\": {{ {item} }}"),
+                ]
+            }
+            Some("Page") => {
+                let item = generics
+                    .first()
+                    .map(|g| type_to_json_schema_parts(&g.node).join(", "))
+                    .unwrap_or_else(|| "\"type\": \"object\"".to_string());
+                vec![
+                    "\"type\": \"object\"".to_string(),
+                    format!(
+                        "\"properties\": {{ \"items\": {{ \"type\": \"array\", \"items\": {{ {item} }} }}, \"total\": {{ \"type\": \"integer\" }}, \"page\": {{ \"type\": \"integer\" }}, \"per_page\": {{ \"type\": \"integer\" }}, \"total_pages\": {{ \"type\": \"integer\" }} }}"
+                    ),
+                ]
+            }
+            Some(other) => vec![format!("\"$ref\": \"#/components/schemas/{other}\"")],
+            None => vec!["\"type\": \"object\"".to_string()],
+        },
+        _ => vec!["\"type\": \"object\"".to_string()],
+    }
+}
+
+fn type_head(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { path, .. } => path.last().cloned().unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn pattern_inner_name(pat: &ParamPattern) -> Option<String> {
+    match pat {
+        ParamPattern::Ident { name, .. } => Some(name.clone()),
+        ParamPattern::TupleStruct { inner, .. } => pattern_inner_name(inner),
+    }
+}
+
+fn find_string_attr(attrs: &[crate::span::Spanned<Attribute>], name: &str) -> Option<String> {
+    for attr in attrs {
+        if attr.node.name == name
+            && let Some(AttrArg::Positional(expr)) = attr.node.args.first()
+            && let Expr::Str(s) = &expr.node
+        {
+            return Some(s.clone());
+        }
+    }
+    None
+}
+
+fn join_paths(prefix: &str, sub: &str) -> String {
+    let p = prefix.trim_end_matches('/');
+    if sub == "/" || sub.is_empty() {
+        if p.is_empty() { "/".to_string() } else { p.to_string() }
+    } else if sub.starts_with('/') {
+        format!("{p}{sub}")
+    } else {
+        format!("{p}/{sub}")
+    }
+}
+
+fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse_source;
+
+    #[test]
+    fn generates_openapi_31_from_tasks_api() {
+        let src = include_str!("../../../examples/tasks_api/src/main.fr");
+        let program = parse_source(src).unwrap();
+        let json = generate_openapi_json(&program, "Tasks API", "0.1.0");
+
+        assert!(json.contains("\"openapi\": \"3.1.0\""));
+        assert!(json.contains("\"/api/v1/tasks\""));
+        assert!(json.contains("\"/api/v1/tasks/{id}\""));
+        assert!(json.contains("\"/api/v1/auth/login\""));
+        assert!(json.contains("\"bearerAuth\""));
+        assert!(json.contains("\"minLength\": 3"));
+        assert!(json.contains("\"format\": \"email\""));
+    }
+}

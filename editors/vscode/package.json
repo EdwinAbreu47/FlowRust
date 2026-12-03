@@ -1,0 +1,62 @@
+{
+  "name": "flowrust",
+  "displayName": "FlowRust Language Support",
+  "description": "Soporte oficial para FlowRust (.fr): resaltado de sintaxis, diagnósticos en vivo, autocompletado, hover y formateo/reorganización vía flowrust-lsp.",
+  "version": "0.1.0",
+  "publisher": "flowrust",
+  "icon": "images/icon.png",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters",
+    "Linters"
+  ],
+  "activationEvents": [
+    "onLanguage:flowrust"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "flowrust",
+        "aliases": [
+          "FlowRust",
+          "flowrust"
+        ],
+        "extensions": [
+          ".fr"
+        ],
+        "icon": {
+          "light": "./images/fr-file.png",
+          "dark": "./images/fr-file.png"
+        },
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "flowrust",
+        "scopeName": "source.flowrust",
+        "path": "./syntaxes/flowrust.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "flowrust.formatAndOrganize",
+        "title": "FlowRust: Formatear y Reorganizar Archivo"
+      }
+    ],
+    "configuration": {
+      "title": "FlowRust",
+      "properties": {
+        "flowrust.lsp.path": {
+          "type": "string",
+          "default": "flowrust-lsp",
+          "description": "Ruta al ejecutable flowrust-lsp"
+        }
+      }
+    }
+  }
+}

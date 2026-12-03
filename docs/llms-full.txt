@@ -1,0 +1,1337 @@
+# FlowRust
+
+> Lenguaje y framework web expresivo con sintaxis de bloques `{ }` sin `;` obligatorio que transpila a Rust nativo sobre Axum, SeaORM, Tokio, Mediator, FluentValidation, JWT y Argon2.
+
+## Documentación para Modelos (Archivos Planos)
+- [index.html](./index.html): Landing page interactiva con comparador `.fr` → Rust y mapeo de tipos.
+- [docs.html](./docs.html): Visor web de todas las especificaciones oficiales.
+- [llms-full.txt](./llms-full.txt): Documentación completa concatenada (todas las especificaciones `specs/*.md` en un solo archivo de texto).
+
+## Arquitectura Interna del Framework (Cómo Funciona Cada Crate)
+
+### 1. `crates/flowrust-compiler` (Compilador `.fr` → Rust)
+- `lexer.rs`: Tokeniza palabras clave (`entity`, `struct`, `enum`, `interface`, `impl`, `mod`, `validator`, `fn`, `async`, `match`, `test`), `f"..."`, atributos `@...` y supresión de saltos de línea dentro de `()` / `[]`.
+- `ast.rs`: Define `Program`, `Item` (`Entity`, `Struct`, `Enum`, `Interface`, `Impl`, `Mod`, `Validator`, `Function`, `Test`), expresiones y sentencias.
+- `parser.rs`: Parser descendente recursivo + Pratt parser para expresiones, encadenamiento multilínea y bloques `validator ... for ...` (`rule_for`, `when`, `unless`).
+- `loader.rs`: Resuelve recursivamente `import "ruta.fr"` relativos con detección de ciclos.
+- `typecheck.rs`: Validación semántica previa a `rustc` (tipos duplicados, relaciones `@has_many`/`@belongs_to`, colisiones de rutas HTTP, `@require_role` sin `AuthUser`, y validación de tipo/campos en `validator`).
+- `formatter.rs`: `format_source` y `organize_and_format_source` (ordena y deduplica `import`s y formatea bloques a 4 espacios).
+- `codegen.rs`: Transpila AST a Rust idiomático (`SeaORM` Entities/Relations, `impl Validatable` declarativo o `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`). Convierte `.` sobre tipos estáticos a `::` en Rust.
+- `openapi.rs`: Genera especificación `OpenAPI 3.1` desde el AST (`paths`, `components.schemas`, `bearerAuth`).
+- `source_map.rs`: Mapea líneas Rust generadas a líneas originales `.fr` para traducir errores de `rustc --message-format=json`.
+
+### 2. `crates/flowrust-runtime` (Runtime y Primitivas)
+- `error.rs`: `ApiError` unificado (`{ codigo, mensaje, detalles }`), `ValidationFailure`, mapeo automático de `sea_orm::DbErr` (incluyendo `409 Conflict` en restricciones únicas) y registro de errores internos.
+- `validation.rs`: Trait `Validatable` y extractor `ValidatedJson<T>` (`400` JSON inválido, `422` validación fallida).
+- `fluent_validation.rs`: `FluentValidator`, `ValidationResult`, `FluentField` y `RuleBuilder` con reglas encadenables (`.not_empty()`, `.min_len()`, `.max_len()`, `.email()`, `.inclusive_between()`, `.must()`, `.when()`, `.unless()`, `.with_message()`).
+- `mediator.rs`: `Command`, `Query`, `CommandHandler`, `QueryHandler` y `Mediator` (`send` / `query`).
+- `security.rs`: `JwtConfig`, `Claims`, `issue_token`, `verify_token`, extractor `AuthUser`, `require_role`, `require_any_role`, `hash_password` y `verify_password` (Argon2id).
+- `config.rs`: `AppConfig::from_env()` / `from_env_or_dev()` con carga automática de `.env` (actual y directorios padre).
+- `middleware.rs`: `RateLimiter`, `rate_limit_middleware` (`429`), `build_cors_layer`.
+- `db.rs` & `pagination.rs`: `run_in_tx` (transacciones con rollback automático), `Migrator` (`_flowrust_migrations`), `PageQuery`, `Page<T>`, `paginate_select`.
+- `observability.rs` & `openapi.rs`: `request_logging_middleware`, `health_router` (`/health/live`, `/health/ready`) y `openapi_router` (`/openapi.json`, `/docs` con Scalar UI, `/swagger` con Swagger UI).
+- `jobs.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`.
+
+### 3. `crates/flowrust-cli` (CLI `flowrust`)
+- `new <nombre> [--template basic|vertical-slice]`: Crea proyecto base o Vertical Slice (`shared/`, `requests/`, `responses/`, FluentValidation, `.env`, JWT, Scalar).
+- `check [PATH]`: Carga `import`s, valida sintaxis y ejecuta `typecheck`.
+- `build [PATH]`: Transpila a `.flowrust/generated/` y compila con `cargo build` + Source Maps.
+- `run [PATH] [--watch]` y `dev [PATH]`: Ejecuta desde la raíz del proyecto (para `.env` y SQLite); con `dev` / `--watch` recarga automáticamente al guardar cambios en `.fr`.
+- `fmt [PATH] [--check]`: Formatea y reorganiza `import`s.
+- `test [PATH]`: Compila y ejecuta bloques `test "..." { ... }`.
+- `migrate status|sql|up|down`: Gestiona migraciones SeaORM.
+- `dockerize`: Genera `Dockerfile` multi-stage y `.dockerignore`.
+- `docs`: Sincroniza `specs/*.md` hacia `docs/specs-data.js`, `docs/llms.txt` y `docs/llms-full.txt`.
+
+### 4. `crates/flowrust-lsp` y `editors/vscode/`
+- Servidor LSP sobre `stdio` (JSON-RPC 2.0) con diagnósticos en vivo, autocompletado, hover y formateo (`textDocument/formatting`).
+- Extensión VS Code con icono `.fr`, gramática TextMate y soporte para `flowrust.formatAndOrganize`.
+
+## Especificaciones Oficiales (`specs/*.md`)
+- **FlowRust — Roadmap de Implementación por Fases** (`specs/00-roadmap.md`)
+- **01 — Sintaxis, Bloques y Sistema de Tipos** (`specs/01-syntax-and-types.md`)
+- **02 — Capa ORM estilo SeaORM** (`specs/02-seaorm-layer.md`)
+- **03 — Routing HTTP, DTOs, Validación y `ApiError`** (`specs/03-http-routing-and-errors.md`)
+- **04 — Interfaces, Inyección de Dependencias y Mediator** (`specs/04-di-and-mediator.md`)
+- **05 — Seguridad, JWT, Argon2 y Middlewares** (`specs/05-jwt-and-security.md`)
+- **06 — OpenAPI 3.1 y Swagger / Scalar UI Automáticos** (`specs/06-openapi-and-docs.md`)
+- **07 — Módulos Multi-archivo (`import`), `enum`/`match`, Listas y `flowrust fmt`** (`specs/07-modules-enums-and-fmt.md`)
+- **08 — Observabilidad (`tracing`), Healthchecks y `flowrust test`** (`specs/08-observability-and-testing.md`)
+- **09 — Persistencia Avanzada (`Page[T]`, Transacciones y Migraciones Incrementales)** (`specs/09-advanced-persistence.md`)
+- **10 — Ecosistema Cloud (`JobQueue`, SSE, Drivers DB y `flowrust dockerize`)** (`specs/10-cloud-jobs-and-docker.md`)
+- **11 — Source Maps y Typechecker Semántico Previo** (`specs/11-sourcemaps-and-typecheck.md`)
+- **12 — Language Server (`flowrust-lsp`) y Extensión VS Code** (`specs/12-lsp-and-vscode.md`)
+- **13 — Subida de Archivos (`uploads`), Salas en Tiempo Real (`ws`) y Contenedores Live** (`specs/13-uploads-websockets-and-containers.md`)
+- **Especificación 14: FluentValidation Nativo (`validator` + `ValidationResult`)** (`specs/14-fluent-validation.md`)
+
+## Ejemplos Completos de Cada Tipo de Código en FlowRust
+
+### 1. Sintaxis Base, Tipos, `f"..."`, `ref`/`mut` y Acceso Estático con `.`
+```flowrust
+# Tipos principales: int (i64), float (f64), str (String), bool, list[T] (Vec<T>), map[K, V] (HashMap<K, V>)
+# Bloques { } sin ';' obligatorio; operadores lógicos: and, or, not; acceso estático con '.'
+fn saludar(nombre: str, mut intentos: int) -> Result[str, ApiError] {
+    let etiquetas = ["api", "rust"]
+    let primera = etiquetas[0]
+    if intentos < 1 or nombre.trim() == "" {
+        return Err(ApiError.bad_request(f"Parámetro inválido: {primera}"))
+    }
+    intentos = intentos + 1
+    return Ok(f"Hola {nombre}, intento #{intentos}")
+}
+```
+
+### 2. Entidades SeaORM (`entity`), Relaciones y CRUD
+```flowrust
+@table("users")
+entity User {
+    @primary_key
+    id: int
+    @unique
+    email: str
+    password_hash: str
+    @has_many(entity = "Note")
+    notes: list[Note]
+}
+
+@table("notes")
+entity Note {
+    @primary_key
+    id: int
+    title: str
+    @default(false)
+    archived: bool
+    owner_id: int
+    @belongs_to(entity = "User", from = "owner_id", to = "id")
+    owner: Option[User]
+}
+
+async fn crear_y_buscar(db: ref DatabaseConnection, uid: int, titulo: str) -> Result[NoteModel, ApiError] {
+    let nuevo = NoteActiveModel {
+        title: Set(titulo),
+        archived: Set(false),
+        owner_id: Set(uid),
+        ..Default.default()
+    }
+    let guardado = nuevo.insert(db).await?
+    let lista = Note.find().filter(NoteColumn.OwnerId.eq(uid)).all(db).await?
+    return Ok(guardado)
+}
+```
+
+### 3. DTOs Declarativos y Validación Manual (`fn validate`)
+```flowrust
+struct ProfileDto {
+    @email
+    email: str
+    @min_len(3)
+    @max_len(40)
+    username: str
+    @range(18, 120)
+    age: int
+}
+
+impl ProfileDto {
+    fn validate(ref self) -> Result[(), ApiError] {
+        if self.username.trim() == "admin" {
+            return Err(ApiError.validation("username", "Nombre reservado"))
+        }
+        return Ok(())
+    }
+}
+```
+
+### 4. FluentValidation Nativo (`validator ... for ...`)
+```flowrust
+struct UpdateNoteDto {
+    @min_len(3)
+    @max_len(120)
+    title: str
+    @not_empty
+    content: str
+    archived: bool
+}
+
+validator UpdateNoteValidator for UpdateNoteDto {
+    rule_for(title)
+        .not_empty()
+        .min_len(3)
+        .max_len(120)
+        .with_message("El título debe tener entre 3 y 120 caracteres")
+
+    rule_for(content)
+        .not_empty()
+        .must(|c| not c.contains("spam"), "No se permite contenido spam")
+
+    when(self.archived) {
+        rule_for(content)
+            .min_len(10)
+            .with_message("Las notas archivadas requieren al menos 10 caracteres")
+    }
+}
+```
+
+### 5. Interfaces (`interface`) e Implementaciones (`impl`)
+```flowrust
+interface ClockService {
+    async fn now_iso(ref self) -> str
+}
+
+struct SystemClock {}
+
+impl ClockService for SystemClock {
+    async fn now_iso(ref self) -> str {
+        return "2026-12-03T00:00:00Z".to_string()
+    }
+}
+```
+
+### 6. CQRS con Mediator (`Command`, `Query`, `CommandHandler`, `QueryHandler`)
+```flowrust
+struct CreateNoteCmd {
+    title: str
+    owner_id: int
+}
+
+impl Command for CreateNoteCmd {
+    type Response = NoteResponseDto
+}
+
+struct CreateNoteHandler {
+    db: Arc[DatabaseConnection]
+}
+
+impl CommandHandler[CreateNoteCmd] for CreateNoteHandler {
+    async fn handle(ref self, cmd: CreateNoteCmd) -> Result[NoteResponseDto, ApiError] {
+        let model = NoteActiveModel { title: Set(cmd.title), archived: Set(false), owner_id: Set(cmd.owner_id), ..Default.default() }
+        let saved = model.insert(self.db.as_ref()).await?
+        return Ok(NoteResponseDto { id: saved.id, title: saved.title, archived: saved.archived, owner_id: saved.owner_id })
+    }
+}
+
+struct ListNotesQuery {
+    owner_id: int
+    page: PageQuery
+}
+
+impl Query for ListNotesQuery {
+    type Response = Page[NoteResponseDto]
+}
+```
+
+### 7. Rutas HTTP (`@group`, `@get`, `@post`, `@patch`, `@delete`) y Extractores
+```flowrust
+@group("/api/v1/notes")
+mod notes_routes {
+    @post("/")
+    @require_role("member")
+    async fn create_note(
+        auth: AuthUser,
+        State(ref state): State[AppState],
+        ValidatedJson(dto): ValidatedJson[CreateNoteDto]
+    ) -> Result[(StatusCode, Json[NoteResponseDto]), ApiError] {
+        let res = state.mediator.send(CreateNoteCmd { title: dto.title, owner_id: auth.user_id()? }).await?
+        return Ok((StatusCode.CREATED, Json(res)))
+    }
+
+    @get("/")
+    @require_role("member")
+    async fn list_notes(
+        auth: AuthUser,
+        State(ref state): State[AppState],
+        Query(page): Query[PageQuery]
+    ) -> Result[Json[Page[NoteResponseDto]], ApiError] {
+        let res = state.mediator.query(ListNotesQuery { owner_id: auth.user_id()?, page: page }).await?
+        return Ok(Json(res))
+    }
+
+    @delete("/{id}")
+    @require_role("admin", "member")
+    async fn delete_note(auth: AuthUser, State(ref state): State[AppState], Path(id): Path[int]) -> Result[StatusCode, ApiError] {
+        Note.delete_by_id(id).exec(state.db.as_ref()).await?
+        return Ok(StatusCode.NO_CONTENT)
+    }
+}
+```
+
+### 8. Seguridad JWT + Argon2 (`/register` y `/login`)
+```flowrust
+@group("/api/v1/auth")
+mod auth_routes {
+    @post("/register")
+    async fn register(State(ref state): State[AppState], ValidatedJson(dto): ValidatedJson[RegisterDto]) -> Result[(StatusCode, Json[AuthResponseDto]), ApiError] {
+        let hashed = hash_password(ref dto.password)?
+        let saved = UserActiveModel { email: Set(dto.email), password_hash: Set(hashed), ..Default.default() }.insert(state.db.as_ref()).await?
+        let token = issue_token(ref state.jwt, saved.id.to_string(), ["member".to_string()])?
+        return Ok((StatusCode.CREATED, Json(AuthResponseDto { access_token: token, token_type: "Bearer".to_string() })))
+    }
+
+    @post("/login")
+    async fn login(State(ref state): State[AppState], ValidatedJson(dto): ValidatedJson[LoginDto]) -> Result[Json[AuthResponseDto], ApiError] {
+        let user = User.find().filter(UserColumn.Email.eq(dto.email)).one(state.db.as_ref()).await?.ok_or_else(|| ApiError.unauthorized("Invalid credentials"))?
+        let ok = verify_password(ref dto.password, ref user.password_hash)?
+        if not ok {
+            return Err(ApiError.unauthorized("Invalid credentials"))
+        }
+        let token = issue_token(ref state.jwt, user.id.to_string(), ["member".to_string()])?
+        return Ok(Json(AuthResponseDto { access_token: token, token_type: "Bearer".to_string() }))
+    }
+}
+```
+
+### 9. `enum`, `match`, Listas e `import` Multi-archivo
+```flowrust
+import "entities/models.fr"
+import "features/notes/responses/note_response.fr"
+
+enum TaskPriority {
+    Low,
+    Medium,
+    High,
+}
+
+fn priority_label(p: TaskPriority) -> str {
+    let labels = ["baja", "media", "alta"]
+    match p {
+        TaskPriority.Low => return labels[0]
+        TaskPriority.Medium => return labels[1]
+        TaskPriority.High => return labels[2]
+    }
+}
+```
+
+### 10. Paginación (`Page[T]`) y Transacciones (`run_in_tx`)
+```flowrust
+async fn listar_paginado(db: ref DatabaseConnection, uid: int, q: PageQuery) -> Result[Page[NoteModel], ApiError] {
+    let select = Note.find().filter(NoteColumn.OwnerId.eq(uid))
+    return paginate_select(select, db, ref q).await
+}
+
+async fn crear_en_transaccion(db: ref DatabaseConnection, uid: int, titulo: str) -> Result[NoteModel, ApiError] {
+    return run_in_tx(db, |tx| Box.pin(async move {
+        let n = NoteActiveModel { title: Set(titulo), archived: Set(false), owner_id: Set(uid), ..Default.default() }.insert(tx).await?
+        return Ok(n)
+    })).await
+}
+```
+
+### 11. Testing Nativo (`test "..." { ... }`)
+```flowrust
+test "el validador rechaza datos inválidos" {
+    let dto = RegisterDto { email: "mal".to_string(), password: "123".to_string() }
+    assert(dto.validate().is_err())
+    assert_eq(dto.email, "mal")
+}
+```
+
+### 12. Background Jobs, SSE, Multipart Uploads y Salas Tiempo Real (Runtime)
+- `JobQueue::new(buffer)`: ejecuta tareas en segundo plano (`enqueue`, `enqueue_fn`).
+- `SseChannel::channel(buffer)`: streaming Server-Sent Events sobre Axum (`Sse`).
+- `UploadConfig` + `parse_multipart_parts`: validación de tamaño máximo y tipos MIME.
+- `RealtimeHub`: pub/sub de salas en tiempo real sobre `tokio::sync::broadcast`.
+
+### 13. Estructura Recomendada: Vertical Slice (`flowrust new api --template vertical-slice`)
+```text
+src/
+├── main.fr
+├── entities/models.fr
+├── shared/note_mapper.fr
+└── features/
+    ├── auth/
+    │   ├── requests/{register_request.fr, login_request.fr}
+    │   ├── responses/auth_response.fr
+    │   ├── register.fr
+    │   └── login.fr
+    └── notes/
+        ├── requests/{create_note_request.fr, update_note_request.fr}
+        ├── responses/note_response.fr
+        └── {create_note.fr, list_notes.fr, update_note.fr, delete_note.fr}
+```
+
+### 14. Endpoints Integrados Automáticamente en Toda App Generada
+- `GET /docs`: Referencia interactiva **Scalar UI**.
+- `GET /swagger`: **Swagger UI**.
+- `GET /openapi.json`: Esquema **OpenAPI 3.1** generado desde el AST.
+- `GET /health/live` y `GET /health/ready` (con `db.ping()`).
+
+================================================================================
+DOCUMENTACIÓN COMPLETA (SPECS)
+================================================================================
+
+--- SPEC: 00-roadmap.md (FlowRust — Roadmap de Implementación por Fases) ---
+
+# FlowRust — Roadmap de Implementación por Fases
+
+Este documento centraliza el progreso técnico de **FlowRust**. Cada fase se marca con `[x]` conforme se implementa y verifica con pruebas automatizadas.
+
+---
+
+## Fase 0 — Fundamentos, Especificaciones y Base Verificable
+- [x] Estructura del workspace Cargo (`flowrust-runtime`, `flowrust-compiler`, `flowrust-cli`, `examples/tasks_api/generated`).
+- [x] Especificaciones fundacionales en `specs/` (`01` a `05`).
+- [x] Implementación núcleo de `flowrust-runtime`:
+  - [x] `ApiError` unificado + `IntoResponse` (`codigo`, `mensaje`, `detalles`).
+  - [x] `Validatable` + extractor `ValidatedJson<T>`.
+  - [x] `Mediator` (`Command`, `Query`, `CommandHandler`, `QueryHandler`).
+  - [x] Seguridad (`JwtConfig`, `Claims`, `AuthUser`, `require_role`, `argon2`).
+- [x] Ejemplo completo `tasks_api` en `.fr` y su equivalente Rust compilable.
+- [x] Verificación inicial con `cargo check --workspace` y `cargo test --workspace` (0 advertencias, 5/5 pruebas unitarias en `flowrust-runtime` aprobadas).
+
+## Fase 1 — Lexer, Parser y AST (`flowrust-compiler`)
+- [x] Lexer con soporte para bloques `{ }`, saltos de línea significativos como separadores opcionales de sentencia (sin `;` obligatorio), comentarios `#` / `//`, strings e interpolación `f"..."`.
+- [x] Parser de tipos explícitos (`int`, `float`, `str`, `bool`, `list[T]`, `map[K, V]`, `Option[T]`, `Result[T, E]`, `Arc[T]`, `ref`, `mut`).
+- [x] AST para `struct`, `entity`, `interface`, `fn`, `async fn`, `impl`, `mod` y atributos `@...`.
+- [x] Reporte de errores sintácticos con línea/columna clara y validación E2E contra `examples/tasks_api/src/main.fr` (`flowrust check`).
+
+## Fase 2 — Transpilador (Codegen) y CLI (`flowrust-cli`)
+- [x] Generador de proyecto Cargo objetivo (`.rs` + `Cargo.toml`) en `.flowrust/generated/`.
+- [x] Traducción de expresiones, control de flujo (`and`, `or`, `not`), `f"..."` → `format!(...)` y préstamos `ref` / `mut`.
+- [x] Comandos CLI funcionales: `flowrust new`, `flowrust check`, `flowrust build`, `flowrust run`.
+
+## Fase 3 — Capa ORM estilo SeaORM
+- [x] Codegen de `entity` a `sea_orm::entity::prelude::*` (`Model`, `Column`, `Relation`, `ActiveModel`).
+- [x] Soporte de relaciones `@has_many`, `@belongs_to` y claves `@primary_key`, `@unique`, `@nullable`, `@default`.
+- [x] Integración de migraciones (`migrate_entities` automático + `flowrust migrate status` y `flowrust migrate sql`).
+
+## Fase 4 — API Web, Validación y Mediator
+- [x] Codegen de rutas `@group`, `@get`, `@post`, `@patch`, `@delete` hacia `axum::Router` (con `Path` y `Query`).
+- [x] Generación automática de `Validatable` desde atributos de DTO (`@min_len`, `@max_len`, `@not_empty`, `@email`, `@range`) y método `validate()`.
+- [x] Registro automático de `CommandHandler` y `QueryHandler` en `Mediator`.
+
+## Fase 5 — Seguridad, JWT y Middlewares
+- [x] Generación de guards `@require_role(...)` (uno o múltiples roles) y extracción automática de `AuthUser`.
+- [x] Configuración declarativa de CORS, `RequestId` y `RateLimiter` sobre `tower-http` / `axum`.
+- [x] Carga tipada de configuración y secretos desde variables de entorno (`AppConfig`).
+
+## Fase 6 — Documentación Oficial y Landing Page
+- [x] Compilar `specs/*.md` en sitio de documentación oficial (`docs/docs.html` + `flowrust docs`).
+- [x] Landing page con ejemplos interactivos `.fr` → Rust (`docs/index.html`).
+
+---
+
+## Fase 7 — OpenAPI 3.1 y Swagger / Scalar UI Automáticos
+- [x] Generador `openapi.rs` en `flowrust-compiler` desde el AST (`@group`, `@get`/`@post`/`@patch`/`@delete`, DTOs, validaciones y `AuthUser`).
+- [x] Endpoints automáticos `/openapi.json` y `/docs` en `flowrust-runtime`.
+- [x] Especificación `specs/06-openapi-and-docs.md`.
+
+## Fase 8 — Sistema de Módulos (`import`), `enum`/`match` y Ergonomía del Lenguaje
+- [x] Soporte de `import` multi-archivo (`src/entities/`, `src/routes/`) con detección de ciclos (`loader.rs`).
+- [x] Declaraciones `enum` y expresión/sentencia `match`.
+- [x] Literales de lista `[1, 2, 3]`, indexación `items[0]` y comando `flowrust fmt [--check]`.
+- [x] Especificación `specs/07-modules-enums-and-fmt.md`.
+
+## Fase 9 — Observabilidad (`tracing`), Healthchecks y `flowrust test`
+- [x] Logging estructurado (`tracing` + `request_logging_middleware`) correlacionado con `x-request-id`.
+- [x] Endpoints automáticos `/health/live` y `/health/ready` (ping a SeaORM).
+- [x] Bloques `test "nombre" { ... }` en `.fr` y comando `flowrust test`.
+- [x] Especificación `specs/08-observability-and-testing.md`.
+
+## Fase 10 — Persistencia Avanzada: Paginación, Transacciones y Migraciones Incrementales
+- [x] Tipos `PageQuery`, `Page[T]` y `paginate_select` en `flowrust-runtime` (con soporte en OpenAPI 3.1).
+- [x] Historial `_flowrust_migrations` y comandos `flowrust migrate up` / `flowrust migrate down`.
+- [x] Soporte ergonómico de transacciones (`run_in_tx`).
+- [x] Especificación `specs/09-advanced-persistence.md`.
+
+## Fase 11 — Ecosistema Cloud: PostgreSQL/MySQL, Background Jobs, SSE y Docker
+- [x] Configuración de driver DB en `flowrust.toml` (`sqlite`, `postgres`, `mysql`).
+- [x] Cola ligera de tareas en segundo plano (`JobQueue` / `BackgroundJob`) y streaming SSE (`SseChannel`).
+- [x] Comando `flowrust dockerize` (`Dockerfile` multi-stage optimizado + `.dockerignore`).
+- [x] Especificación `specs/10-cloud-jobs-and-docker.md`.
+
+---
+
+## Fase 12 — Source Maps y Typechecker Semántico Previo (`v0.2`)
+- [x] `source_map.rs` en `flowrust-compiler`: mapeo de líneas Rust generadas a líneas exactas `.fr` y traducción de diagnósticos JSON de `rustc`.
+- [x] `typecheck.rs` en `flowrust-compiler`: validación temprana de nombres duplicados, relaciones `@belongs_to`/`@has_many`, colisiones de rutas y `@require_role` sin `AuthUser`.
+- [x] Especificación `specs/11-sourcemaps-and-typecheck.md`.
+
+## Fase 13 — IDE / Language Server (LSP) y Extensión VS Code (`v0.2`)
+- [x] Crate `flowrust-lsp` sobre `stdio` (JSON-RPC 2.0) con diagnósticos en vivo, autocompletado, hover y formateo/reorganización (`textDocument/formatting`).
+- [x] Extensión VS Code (`editors/vscode/`) con gramática TextMate, configuración de lenguaje, formateo/reorganización e icono oficial de FlowRust.
+- [x] Especificación `specs/12-lsp-and-vscode.md`.
+
+## Fase 14 — Ecosistema Extendido (`Multipart`, WebSockets y Contenedores Live) (`v0.2`)
+- [x] Subida de archivos (`UploadConfig`, `UploadedPayload`, `parse_multipart_parts`) y salas en tiempo real (`RealtimeHub`) en `flowrust-runtime`.
+- [x] Suite de integración con contenedores (`docker-compose.test.yml` con PostgreSQL 16 y MySQL 8).
+- [x] Especificación `specs/13-uploads-websockets-and-containers.md`.
+
+## Fase 15 — FluentValidation Nativo (`validator` + `ValidationResult`) (`v0.3`)
+- [x] Motor fluido en `flowrust-runtime` (`FluentValidator`, `ValidationResult`, `ValidationFailure`, `RuleBuilder`, `when`/`unless`, `must`, `with_message`) con acumulación de todos los errores en `422`.
+- [x] Sintaxis nativa `validator NombreValidator for TargetDto { rule_for(campo)... }` en `flowrust-compiler` (`lexer`, `ast`, `parser`, `typecheck`, `codegen`).
+- [x] Soporte en `flowrust-lsp`, gramática VS Code y ejemplo Vertical Slice (`examples/notes_vertical_slice`).
+- [x] Especificación `specs/14-fluent-validation.md`.
+
+--- SPEC: 01-syntax-and-types.md (01 — Sintaxis, Bloques y Sistema de Tipos) ---
+
+# 01 — Sintaxis, Bloques y Sistema de Tipos
+
+## Estado de Implementación
+- [x] Especificación de sintaxis, operadores y tabla de tipos base.
+- [x] Lexer y tokenizador en `flowrust-compiler` (Fase 1).
+- [x] Parser de declaraciones de tipos, funciones y préstamos (Fase 1).
+- [x] Codegen de tipos y expresiones a Rust (Fase 2).
+
+---
+
+## Resumen
+
+FlowRust adopta una sintaxis limpia, expresiva y de alta legibilidad, **sin indentación significativa**: los bloques se delimitan con llaves `{ }` y el punto y coma `;` al final de cada sentencia es **opcional** (el salto de línea termina la sentencia cuando la expresión está completa).
+
+Los **contratos** (`struct`, `entity`, `interface`, firmas de `fn` / `async fn`, DTOs) requieren **tipado estático explícito**, mientras que las variables locales admiten inferencia segura (`let x = 42`).
+
+---
+
+## Sintaxis y Ejemplo (`.fr`)
+
+```flowrust
+struct UserProfile {
+    id: int
+    username: str
+    email: Option[str]
+    tags: list[str]
+}
+
+fn format_greeting(ref user: UserProfile, active: bool) -> str {
+    if not active {
+        return f"Usuario inactivo: {user.username}"
+    }
+    let prefix = "Hola"
+    return f"{prefix}, {user.username}!"
+}
+
+fn append_tag(mut tags: list[str], tag: str) {
+    if not tags.contains(ref tag) {
+        tags.push(tag)
+    }
+}
+```
+
+---
+
+## Reglas Semánticas
+
+1. **Bloques y fin de sentencia:**
+   - Todo bloque (`fn`, `if`, `else`, `for`, `while`, `match`, `struct`, `entity`, `interface`) usa `{ }`.
+   - No se requiere `;` al final de línea; si una sentencia continúa en la siguiente línea (por ejemplo tras `.` o dentro de `(...)` / `[...]`), el parser la une automáticamente.
+2. **Operadores legibles:**
+   - Lógicos: `and` (`&&`), `or` (`||`), `not` (`!`).
+   - Interpolación de cadenas: `f"texto {expr}"` se compila a `format!("texto {}", expr)`.
+   - Comentarios: `# comentario` o `// comentario`.
+3. **Préstamos y mutabilidad explícitos:**
+   - Por defecto los parámetros se pasan por valor (movimiento).
+   - `ref x: T` indica préstamo inmutable (`&T`, o `&str` cuando `T` es `str` en parámetros de solo lectura).
+   - `mut x: T` indica préstamo mutable (`&mut T`) en parámetros, o variable local mutable (`let mut x = ...`).
+   - `Arc[T]` permite compartir estado inmutable entre tareas `async` de `tokio` / `axum`.
+4. **Inferencia local:**
+   - `let nombre = expr` infiere el tipo; `let nombre: Tipo = expr` lo fija explícitamente.
+5. **Acceso estático unificado con `.`:**
+   - Para mejorar la legibilidad, FlowRust permite usar `.` en lugar de `::` sobre tipos, entidades y enums (`Mediator.new()`, `Task.find()`, `TaskColumn.OwnerId`, `ApiError.validation(...)`, `StatusCode.CREATED`, `Default.default()`). El compilador lo traduce automáticamente a `::` en Rust, manteniendo `::` también válido por compatibilidad.
+
+---
+
+## Tabla de Mapeo a Rust
+
+| Tipo en FlowRust | Tipo en Rust | Notas |
+| :--- | :--- | :--- |
+| `int` | `i64` | Entero con signo de 64 bits (alineado con IDs SQL/JSON) |
+| `float` | `f64` | Flotante de 64 bits |
+| `str` | `String` | En parámetro `ref s: str` puede optimizarse a `&str` |
+| `bool` | `bool` | Booleano estándar |
+| `list[T]` | `Vec<T>` | Vector dinámico |
+| `map[K, V]` | `std::collections::HashMap<K, V>` | Mapa hash estándar |
+| `Option[T]` | `Option<T>` | Valores opcionales (`Some(v)` / `None`) |
+| `Result[T, E]` | `Result<T, E>` | Manejo explícito de errores (`Ok(v)` / `Err(e)`) |
+| `Arc[T]` | `std::sync::Arc<T>` | Conteo atómico de referencias para concurrencia |
+| `()` | `()` | Unidad (retorno implícito si se omite `->`) |
+
+---
+
+## Casos de Uso y Decisiones
+
+- **¿Por qué `int` → `i64` y `float` → `f64`?** Evita fricciones constantes de conversión entre `i32`, `usize` y `i64` en APIs web con SQL (`sea-orm`) y JSON (`serde`). Tipos específicos (`i32`, `u64`, `Decimal`) seguirán accesibles cuando se necesiten.
+- **¿Por qué `{ }` sin indentación significativa?** Elimina errores sutiles de tabuladores/espacios y simplifica la generación de código y el formateo automático, conservando una lectura directa y natural.
+
+--- SPEC: 02-seaorm-layer.md (02 — Capa ORM estilo SeaORM) ---
+
+# 02 — Capa ORM estilo SeaORM
+
+## Estado de Implementación
+- [x] Especificación de `entity`, atributos, relaciones y consultas.
+- [x] Parser de `entity` y atributos `@table`, `@primary_key`, `@has_many`, `@belongs_to` (Fase 1 / Fase 3).
+- [x] Codegen a `sea_orm::entity::prelude::*` (Fase 3).
+- [x] Soporte de migraciones integradas en `flowrust-cli` (Fase 3).
+
+---
+
+## Resumen
+
+FlowRust integra **SeaORM** como capa de persistencia asíncrona. En lugar de escribir manualmente múltiples módulos (`Model`, `Column`, `Relation`, `ActiveModel`), el desarrollador declara una `entity` limpia con atributos declarativos (`@table`, `@primary_key`, `@unique`, `@has_many`, `@belongs_to`), y el compilador genera el código idiomatico de SeaORM.
+
+---
+
+## Sintaxis y Ejemplo (`.fr`)
+
+```flowrust
+@table("tasks")
+entity Task {
+    @primary_key
+    id: int
+
+    @unique
+    slug: str
+
+    title: str
+    completed: bool
+    owner_id: int
+
+    @belongs_to(entity = "User", from = "owner_id", to = "id")
+    owner: Option[User]
+}
+
+async fn create_task(ref db: DatabaseConnection, title: str, owner_id: int) -> Result[Task, ApiError] {
+    let model = TaskActiveModel {
+        title: Set(title),
+        completed: Set(false),
+        owner_id: Set(owner_id),
+        ..Default.default()
+    }
+    let saved = model.insert(db).await?
+    return Ok(saved)
+}
+
+async fn list_pending_tasks(ref db: DatabaseConnection, owner_id: int) -> Result[list[Task], ApiError] {
+    let tasks = Task.find()
+        .filter(TaskColumn.OwnerId.eq(owner_id))
+        .filter(TaskColumn.Completed.eq(false))
+        .order_by_asc(TaskColumn.Id)
+        .all(db)
+        .await?
+    return Ok(tasks)
+}
+```
+
+---
+
+## Reglas Semánticas
+
+1. **Entidades separadas de DTOs:** Una `entity` representa una tabla de base de datos y nunca debe exponerse directamente como entrada HTTP; se transforma hacia/desde DTOs explícitos.
+2. **Atributos soportados en campos:**
+   - `@primary_key` (por defecto `auto_increment = true`; puede configurarse `@primary_key(auto_increment = false)`).
+   - `@unique`
+   - `@nullable` (o tipo `Option[T]`)
+   - `@default(...)`
+   - `@has_many(entity = "...")` y `@belongs_to(entity = "...", from = "...", to = "...")`.
+3. **Mutaciones explícitas con `ActiveModel` y `Set(...)`:** Las inserciones y actualizaciones utilizan `Set(valor)` para distinguir campos modificados de campos no tocados (`NotSet`).
+4. **Propagación de errores con `?`:** Los errores de `sea_orm::DbErr` se convierten automáticamente en `ApiError::Internal` (o `ApiError::Conflict` / `ApiError::NotFound` según corresponda) mediante `From<DbErr> for ApiError`.
+
+---
+
+## Mapeo a Rust
+
+```rust
+pub mod task {
+    use sea_orm::entity::prelude::*;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Deserialize)]
+    #[sea_orm(table_name = "tasks")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(unique)]
+        pub slug: String,
+        pub title: String,
+        pub completed: bool,
+        pub owner_id: i64,
+    }
+    // Relation + ActiveModelBehavior generados automáticamente
+}
+```
+
+---
+
+## Casos de Uso y Decisiones
+
+- **¿Por qué SeaORM?** Es 100% asíncrono sobre `tokio`/`sqlx`, soporta PostgreSQL, MySQL y SQLite, y ofrece tipado fuerte en tiempo de compilación sin macros mágicas ocultas en tiempo de ejecución.
+- **Migraciones:** En la Fase 3 se generarán estructuras `sea_orm_migration::MigrationTrait` desde comandos `flowrust migrate`.
+
+--- SPEC: 03-http-routing-and-errors.md (03 — Routing HTTP, DTOs, Validación y `ApiError`) ---
+
+# 03 — Routing HTTP, DTOs, Validación y `ApiError`
+
+## Estado de Implementación
+- [x] Especificación de rutas, DTOs, `ValidatedJson` y `ApiError`.
+- [x] Implementación de `ApiError` y `ValidatedJson<T>` en `flowrust-runtime` (Fase 0 / Fase 4 con `validate()`).
+- [x] Parser y codegen de `@group`, `@get`, `@post`, `@patch`, `@delete` hacia `axum::Router` y validación declarativa (`@min_len`, `@max_len`, `@not_empty`, `@email`, `@range`) (Fase 4).
+
+---
+
+## Resumen
+
+FlowRust construye endpoints HTTP sobre **Axum** utilizando atributos declarativos (`@group`, `@get`, `@post`, `@patch`, `@delete`), DTOs explícitos separados de las entidades de base de datos, validación automática (`ValidatedJson[T]` + `validar()`), y un tipo de error unificado **`ApiError`** que garantiza respuestas JSON consistentes en toda la API.
+
+---
+
+## Sintaxis y Ejemplo (`.fr`)
+
+```flowrust
+struct CreateTaskDto {
+    @min_len(3)
+    @max_len(120)
+    title: str
+    description: Option[str]
+}
+
+impl CreateTaskDto {
+    fn validate(ref self) -> Result[(), ApiError] {
+        if self.title.trim() == "reserved" {
+            return Err(ApiError.validation("title", "Title cannot be 'reserved'"))
+        }
+        return Ok(())
+    }
+}
+
+struct TaskResponseDto {
+    id: int
+    title: str
+    completed: bool
+}
+
+@group("/api/v1/tasks")
+mod tasks_routes {
+    @get("/")
+    async fn list_tasks(
+        State(ref state): State[AppState]
+    ) -> Result[Json[list[TaskResponseDto]], ApiError] {
+        // ...
+    }
+
+    @post("/")
+    async fn create_task(
+        State(ref state): State[AppState],
+        ValidatedJson(dto): ValidatedJson[CreateTaskDto]
+    ) -> Result[(StatusCode, Json[TaskResponseDto]), ApiError] {
+        // ...
+    }
+}
+```
+
+---
+
+## Reglas Semánticas
+
+1. **DTOs dedicados:** Ningún endpoint recibe o retorna una `entity` directamente sin mapearla a un `struct` DTO de entrada/salida.
+2. **Validación automática (`ValidatedJson[T]`):**
+   - Todo DTO de entrada implementa el trait `Validatable`.
+   - El extractor `ValidatedJson<T>` deserializa el cuerpo JSON (devolviendo `400 Bad Request` si el JSON es inválido) y ejecuta `dto.validar()`. Si falla, retorna `422 Unprocessable Entity` con `ApiError`.
+3. **Formato unificado de `ApiError`:**
+   Toda respuesta de error HTTP devuelve JSON con la forma:
+   ```json
+   {
+     "codigo": "VALIDATION_ERROR",
+     "mensaje": "Error de validación en los datos enviados",
+     "detalles": {
+       "campo": "title",
+       "motivo": "El título debe tener al menos 3 caracteres"
+     }
+   }
+   ```
+   Variantes principales:
+   - `ApiError::BadRequest` → `400`
+   - `ApiError::Unauthorized` → `401`
+   - `ApiError::Forbidden` → `403`
+   - `ApiError::NotFound` → `404`
+   - `ApiError::Conflict` → `409`
+   - `ApiError::Validation` → `422`
+   - `ApiError::Internal` → `500` (oculta detalles sensibles internos en producción)
+
+---
+
+## Mapeo a Rust
+
+```rust
+let tasks_router = Router::new()
+    .route("/", get(list_tasks).post(create_task));
+
+let app = Router::new()
+    .nest("/api/v1/tasks", tasks_router)
+    .with_state(state);
+```
+
+---
+
+## Casos de Uso y Decisiones
+
+- **¿Por qué un `ApiError` único?** Evita que cada controlador invente formatos de error distintos y permite que `jsonwebtoken`, `sea_orm`, `serde_json` y `Validatable` conviertan sus errores mediante `?` directamente en respuestas HTTP limpias.
+
+--- SPEC: 04-di-and-mediator.md (04 — Interfaces, Inyección de Dependencias y Mediator) ---
+
+# 04 — Interfaces, Inyección de Dependencias y Mediator
+
+## Estado de Implementación
+- [x] Especificación de `interface`, estado compartido `Arc` y patrón `Mediator`.
+- [x] Implementación de `Mediator`, `Command`, `Query`, `CommandHandler`, `QueryHandler` en `flowrust-runtime` (Fase 0).
+- [x] Codegen de `interface` → `trait` y registro automático de `CommandHandler` / `QueryHandler` (Fase 2 / Fase 4).
+
+---
+
+## Resumen
+
+FlowRust separa los contratos de negocio de su implementación mediante `interface` (compilado a `trait` en Rust) e inyección de dependencias explícita basada en `Arc[T]`. De forma **opcional y modular**, incluye un patrón **Mediator** (`Command` / `Query` + `Handler` + `Mediator.send` / `Mediator.query`) para desacoplar controladores HTTP de la lógica de negocio compleja sin obligarlo en CRUDs simples.
+
+---
+
+## Sintaxis y Ejemplo (`.fr`)
+
+```flowrust
+interface TaskRepository {
+    async fn find_by_id(ref self, id: int) -> Result[Option[Task], ApiError]
+}
+
+struct CreateTaskCmd {
+    title: str
+    owner_id: int
+}
+
+impl Command for CreateTaskCmd {
+    type Response = TaskResponseDto
+}
+
+struct CreateTaskHandler {
+    db: Arc[DatabaseConnection]
+}
+
+impl CommandHandler[CreateTaskCmd] for CreateTaskHandler {
+    async fn handle(ref self, cmd: CreateTaskCmd) -> Result[TaskResponseDto, ApiError] {
+        // Lógica de negocio desacoplada de HTTP
+    }
+}
+
+// En el endpoint HTTP:
+let res = state.mediator.send(CreateTaskCmd { title: dto.title, owner_id: user.id }).await?
+```
+
+---
+
+## Reglas Semánticas
+
+1. **No obligatorio:** Un endpoint puede llamar directamente a SeaORM en casos simples, o delegar en `state.mediator.send(...)` / `state.mediator.query(...)` cuando haya reglas de negocio, eventos o múltiples repositorios.
+2. **Contratos `interface`:** Se traducen a `#[async_trait] pub trait Nombre: Send + Sync` para ser seguros en entornos multihilo de `tokio`.
+3. **Inyección de Dependencias explícita:**
+   - Dependencias singleton (pool DB, configuración JWT, Mediator, repositorios) viven en `AppState` envueltas en `Arc<T>`.
+   - Dependencias *scoped* por petición (como `AuthUser` o `RequestId`) se extraen directamente en la firma del handler HTTP de `axum`.
+4. **Mediator tipado:**
+   - `Command` representa una operación que muta estado.
+   - `Query` representa una operación de solo lectura.
+   - Cada `Command` o `Query` tiene un único `Handler` registrado en `Mediator`.
+
+---
+
+## Mapeo a Rust
+
+```rust
+#[async_trait]
+pub trait CommandHandler<C: Command>: Send + Sync {
+    async fn handle(&self, cmd: C) -> Result<C::Response, ApiError>;
+}
+
+// Registro al iniciar la app:
+let mut mediator = Mediator::new();
+mediator.register_command(CreateTaskHandler { db: db.clone() });
+let mediator = Arc::new(mediator);
+```
+
+---
+
+## Casos de Uso y Decisiones
+
+- **¿Por qué `TypeId` + `Arc<dyn Any + Send + Sync>` en `Mediator`?** Permite registrar cualquier número de `CommandHandler` y `QueryHandler` de forma modular sin requerir un enum gigante ni macros proc-macro complejas en la Fase 0, manteniendo una API 100% tipada en `send::<C>(cmd)` y `query::<Q>(q)`.
+
+--- SPEC: 05-jwt-and-security.md (05 — Seguridad, JWT, Argon2 y Middlewares) ---
+
+# 05 — Seguridad, JWT, Argon2 y Middlewares
+
+## Estado de Implementación
+- [x] Especificación de `Claims`, `AuthUser`, `@require_role`, `argon2`, CORS y middlewares.
+- [x] Implementación de `JwtConfig`, `Claims`, `AuthUser`, `require_role`, `require_any_role`, `hash_password`, `verify_password`, `AppConfig`, `RateLimiter` y `build_cors_layer` en `flowrust-runtime` (Fase 0 / Fase 5).
+- [x] Codegen de `@require_role(...)` y cableado automático de `AppConfig`, CORS, `RequestId` y `RateLimiter` en `flowrust-compiler` (Fase 5).
+
+---
+
+## Resumen
+
+La seguridad en FlowRust es de primera clase y se apoya en crates auditados de Rust:
+- **`jsonwebtoken`** para emisión y verificación de tokens JWT con `Claims` tipados.
+- **`argon2`** para hashing seguro de contraseñas.
+- **Extractor `AuthUser`** en `axum` que responde automáticamente `401 Unauthorized` con `ApiError`.
+- **Guards de rol (`@require_role(...)`)** que responden `403 Forbidden` con `ApiError`.
+- **Middlewares sobre `tower-http` / `axum`** para CORS, `RequestId` y *Rate Limiting*.
+
+---
+
+## Sintaxis y Ejemplo (`.fr`)
+
+```flowrust
+@post("/api/v1/tasks")
+@require_role("member")
+async fn create_task(
+    auth: AuthUser,
+    State(ref state): State[AppState],
+    ValidatedJson(dto): ValidatedJson[CreateTaskDto]
+) -> Result[(StatusCode, Json[TaskResponseDto]), ApiError] {
+    let cmd = CreateTaskCmd {
+        title: dto.title,
+        owner_id: auth.user_id()?,
+    }
+    let created = state.mediator.send(cmd).await?
+    return Ok((StatusCode::CREATED, Json(created)))
+}
+```
+
+---
+
+## Reglas Semánticas
+
+1. **Extractor `AuthUser`:**
+   - Lee el encabezado `Authorization: Bearer <token>`.
+   - Valida firma, expiración (`exp`) e issuer/audience si están configurados.
+   - Si falta el header, el formato es inválido o el token expiró/es inválido, retorna `ApiError::Unauthorized` (`401`).
+2. **Autorización por roles (`@require_role("admin")` o `require_role(&auth, "admin")`):**
+   - Verifica que `auth.claims.roles` contenga el rol exigido.
+   - Si no lo tiene, retorna `ApiError::Forbidden` (`403`).
+3. **Hashing de contraseñas:**
+   - Siempre usa `Argon2id` (`argon2::Argon2::default()`) con salt aleatorio CSPRNG (`OsRng`). Nunca almacena contraseñas en texto plano ni usa SHA-256 directo.
+4. **Secretos y entorno:**
+   - Los secretos JWT (`JWT_SECRET`) y cadenas de conexión (`DATABASE_URL`) se leen de variables de entorno al arranque mediante un helper tipado, fallando rápido (`fail-fast`) si faltan en producción.
+5. **Middlewares `axum`:**
+   - `RequestId`: asigna `x-request-id` UUID v4 a cada petición/respuesta.
+   - `CORS`: configurable por orígenes permitidos explícitos (sin `*` con credenciales).
+   - `RateLimit`: capa configurable por IP/ruta sobre `tower`.
+
+---
+
+## Mapeo a Rust
+
+```rust
+// Extractor AuthUser implementa FromRequestParts<S> donde S: AsRef<JwtConfig>
+pub async fn create_task(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    ValidatedJson(dto): ValidatedJson<CreateTaskDto>,
+) -> Result<(StatusCode, Json<TaskResponseDto>), ApiError> {
+    require_role(&auth, "member")?;
+    // ...
+}
+```
+
+---
+
+## Casos de Uso y Decisiones
+
+- **¿Por qué `S: AsRef<JwtConfig>` en `FromRequestParts`?** Permite que cualquier aplicación use su propio `AppState` sin acoplar `AuthUser` a una estructura de estado fija; basta con que `AppState` implemente `AsRef<JwtConfig>`.
+
+--- SPEC: 06-openapi-and-docs.md (06 — OpenAPI 3.1 y Swagger / Scalar UI Automáticos) ---
+
+# 06 — OpenAPI 3.1 y Swagger / Scalar UI Automáticos
+
+## Estado de Implementación
+- [x] Especificación de generación OpenAPI 3.1 desde el AST.
+- [x] Generador `openapi.rs` en `flowrust-compiler` (Fase 7).
+- [x] Endpoints `/openapi.json` y `/docs` en `flowrust-runtime` (Fase 7).
+
+---
+
+## Resumen
+
+FlowRust genera automáticamente una especificación **OpenAPI 3.1** (`GET /openapi.json`) y una interfaz interactiva (`GET /docs`) a partir de los contratos explícitos del archivo `.fr` (`@group`, `@get`, `@post`, `@patch`, `@delete`, `struct` DTOs, atributos `@min_len`/`@max_len`/`@email`/`@range` y seguridad `AuthUser` / `@require_role`), sin requerir anotaciones manuales ni macros proc-macro pesadas.
+
+---
+
+## Reglas Semánticas
+
+1. **Rutas y operaciones:**
+   - Cada módulo `@group("/api/v1/...")` y función `@get`, `@post`, `@patch`, `@delete` genera una entrada en `paths`.
+   - Parámetros `{id}` en la ruta o `Path(id): Path[int]` se mapean automáticamente a `parameters` con `in: "path"`.
+   - `ValidatedJson(dto): ValidatedJson[Dto]` o `Json(dto): Json[Dto]` se mapean a `requestBody` (`application/json`) referenciando `#/components/schemas/Dto`.
+2. **Esquemas de DTOs y Validaciones:**
+   - Todos los `struct` usados como entrada/salida se registran en `components.schemas` con sus tipos JSON (`int` → `integer`, `float` → `number`, `str` → `string`, `bool` → `boolean`, `list[T]` → `array`, `Option[T]` → opcional).
+   - Atributos como `@min_len(n)`, `@max_len(n)`, `@email`, `@range(min, max)` se reflejan en `minLength`, `maxLength`, `format: "email"`, `minimum`, `maximum`.
+3. **Seguridad Bearer JWT y `ApiError`:**
+   - Si la ruta recibe `auth: AuthUser` o tiene `@require_role(...)`, se añade `security: [{ "bearerAuth": [] }]` y respuestas `401` / `403` referenciando `#/components/schemas/ApiError`.
+   - Todas las rutas incluyen `422` (si usan `ValidatedJson`) y `500` con el esquema unificado `ApiError`.
+
+---
+
+## Mapeo a Rust
+
+```rust
+let app = Router::new()
+    .nest("/api/v1/tasks", tasks_routes::router())
+    .merge(openapi_router(OPENAPI_SPEC_JSON))
+    .with_state(state);
+```
+
+--- SPEC: 07-modules-enums-and-fmt.md (07 — Módulos Multi-archivo (`import`), `enum`/`match`, Listas y `flowrust fmt`) ---
+
+# 07 — Módulos Multi-archivo (`import`), `enum`/`match`, Listas y `flowrust fmt`
+
+## Estado de Implementación
+- [x] Especificación de `import`, `enum`, `match`, literales de lista `[...]` y `flowrust fmt`.
+- [x] Lexer, AST, parser y codegen de `import`, `enum`, `match`, `[...]` e indexación (Fase 8).
+- [x] Cargador recursivo `loader.rs` con detección de ciclos y formateador `formatter.rs` + `flowrust fmt` (Fase 8).
+
+---
+
+## Resumen
+
+Para escalar a aplicaciones reales sin concentrar todo en un único archivo, FlowRust incorpora:
+1. **`import "ruta.fr"`** para dividir entidades, DTOs, handlers y rutas en múltiples archivos.
+2. **`enum` y `match`** con variantes unitarias, tupla o struct y conversión automática de `.` a `::` en patrones (`Priority.High => ...`).
+3. **Literales de lista `[1, 2, 3]` e indexación `items[0]`**, compilados a `vec![1, 2, 3]` y `items[0]`.
+4. **`flowrust fmt [ruta]`** para formatear archivos `.fr` de forma determinista con indentación de 4 espacios.
+
+---
+
+## Sintaxis y Ejemplo (`.fr`)
+
+```flowrust
+import "dtos/task_dto.fr"
+
+enum TaskPriority {
+    Low,
+    Medium,
+    High,
+}
+
+fn priority_label(p: TaskPriority) -> str {
+    let labels = ["baja", "media", "alta"]
+    match p {
+        TaskPriority.Low => return labels[0]
+        TaskPriority.Medium => return labels[1]
+        TaskPriority.High => {
+            return labels[2]
+        }
+    }
+}
+```
+
+---
+
+## Reglas Semánticas
+
+1. **Resolución de `import`:**
+   - Las rutas se resuelven de forma relativa al archivo que declara el `import`.
+   - El cargador (`loader::load_program_from_file`) evita duplicados y detecta ciclos de importación en tiempo de compilación.
+2. **`enum` y OpenAPI:**
+   - Los `enum` generan `#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]`.
+   - Si todas las variantes de un `enum` son unitarias, el generador OpenAPI 3.1 lo exporta automáticamente como `"type": "string", "enum": [...]`.
+3. **Formateo (`flowrust fmt`):**
+   - Valida primero que el archivo `.fr` sea sintácticamente correcto antes de reescribirlo.
+   - Con `--check` retorna código de salida distinto de cero si el archivo requiere formateo (ideal para CI).
+
+--- SPEC: 08-observability-and-testing.md (08 — Observabilidad (`tracing`), Healthchecks y `flowrust test`) ---
+
+# 08 — Observabilidad (`tracing`), Healthchecks y `flowrust test`
+
+## Estado de Implementación
+- [x] Especificación de logging estructurado, `/health/live`, `/health/ready` y `test "..."`.
+- [x] `request_logging_middleware` y `health_router` en `flowrust-runtime` (Fase 9).
+- [x] Bloques `test "..." { ... }` en `flowrust-compiler` y comando `flowrust test` en `flowrust-cli` (Fase 9).
+
+---
+
+## Resumen
+
+FlowRust integra observabilidad y pruebas nativas sin configuración adicional:
+1. **Logging estructurado (`request_logging_middleware`):** Registra cada petición vía `tracing::info!` incluyendo `request_id` (`x-request-id`), `method`, `path`, `status` y `latency_ms`.
+2. **Healthchecks estándar (`health_router`):**
+   - `GET /health/live` → `200 OK` (`{ "status": "alive" }`).
+   - `GET /health/ready` → verifica conectividad real con la base de datos (`db.ping().await`) y responde `200 OK` o `503 Service Unavailable`.
+3. **Pruebas nativas en `.fr` (`test "..." { ... }` + `flowrust test`):** Permiten escribir pruebas unitarias e de integración directamente en archivos `.fr` usando `assert(...)` y `assert_eq(...)`.
+
+---
+
+## Sintaxis y Ejemplo (`.fr`)
+
+```flowrust
+test "create task dto rejects short titles" {
+    let invalid = CreateTaskDto { title: "ab".to_string() }
+    assert(invalid.validate().is_err())
+
+    let valid = CreateTaskDto { title: "Deploy FlowRust".to_string() }
+    assert(valid.validate().is_ok())
+}
+```
+
+Ejecución desde CLI:
+
+```powershell
+flowrust test src/main.fr
+```
+
+---
+
+## Mapeo a Rust
+
+```rust
+#[cfg(test)]
+mod flowrust_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_create_task_dto_rejects_short_titles() {
+        let invalid = CreateTaskDto { title: "ab".to_string() };
+        assert!(invalid.validate().is_err());
+
+        let valid = CreateTaskDto { title: "Deploy FlowRust".to_string() };
+        assert!(valid.validate().is_ok());
+    }
+}
+```
+
+--- SPEC: 09-advanced-persistence.md (09 — Persistencia Avanzada (`Page[T]`, Transacciones y Migraciones Incrementales)) ---
+
+# 09 — Persistencia Avanzada (`Page[T]`, Transacciones y Migraciones Incrementales)
+
+## Estado de Implementación
+- [x] Especificación de `PageQuery`, `Page[T]`, `run_in_tx` y migraciones incrementales `_flowrust_migrations`.
+- [x] `PageQuery`, `Page<T>`, `paginate_select`, `run_in_tx` y `Migrator` en `flowrust-runtime` (Fase 10).
+- [x] Comandos `flowrust migrate up` y `flowrust migrate down` en `flowrust-cli` + soporte `Page[T]` en OpenAPI 3.1 (Fase 10).
+
+---
+
+## Resumen
+
+Para cargas de producción, FlowRust provee:
+1. **Paginación tipada (`PageQuery` y `Page[T]`):**
+   - `PageQuery` extrae `?page=1&per_page=20` desde `Query[PageQuery]` (con límites seguros `1..=100`).
+   - `Page[T]` responde `{ items, total, page, per_page, total_pages }` y se documenta automáticamente en OpenAPI 3.1.
+2. **Transacciones (`run_in_tx`):**
+   - Envuelve múltiples operaciones SeaORM con commit o rollback automático ante cualquier `Err(ApiError)`.
+3. **Migraciones incrementales (`_flowrust_migrations`):**
+   - Registra cada migración aplicada con su marca temporal y permite avanzar (`flowrust migrate up`) o revertir (`flowrust migrate down`) de forma idempotente.
+
+---
+
+## Sintaxis y Ejemplo (`.fr` y CLI)
+
+```flowrust
+@get("/")
+async fn list_tasks_paged(
+    State(ref state): State[AppState],
+    Query(q): Query[PageQuery]
+) -> Result[Json[Page[TaskModel]], ApiError] {
+    let page = paginate_select(Task.find(), state.db.as_ref(), ref q).await?
+    return Ok(Json(page))
+}
+```
+
+Comandos CLI de migración:
+
+```powershell
+flowrust migrate up src/main.fr --database-url sqlite://app.db?mode=rwc
+flowrust migrate down src/main.fr --database-url sqlite://app.db?mode=rwc
+```
+
+--- SPEC: 10-cloud-jobs-and-docker.md (10 — Ecosistema Cloud (`JobQueue`, SSE, Drivers DB y `flowrust dockerize`)) ---
+
+# 10 — Ecosistema Cloud (`JobQueue`, SSE, Drivers DB y `flowrust dockerize`)
+
+## Estado de Implementación
+- [x] Especificación de trabajos en segundo plano, Server-Sent Events, drivers DB y Docker.
+- [x] `BackgroundJob`, `JobQueue`, `SseChannel` y `SseSender` en `flowrust-runtime` (Fase 11).
+- [x] Selección de `database_driver` en `flowrust.toml` y comando `flowrust dockerize` en `flowrust-cli` (Fase 11).
+
+---
+
+## Resumen
+
+Para entornos *cloud-native* y cargas asíncronas, FlowRust incluye:
+1. **`JobQueue` (`BackgroundJob`):** Cola asíncrona en memoria sobre `tokio::sync::mpsc` para ejecutar tareas fuera del ciclo de respuesta HTTP (envío de correos, auditoría, webhooks) con trazabilidad vía `tracing`.
+2. **Server-Sent Events (`SseChannel` / `SseSender`):** Streaming en tiempo real sobre `axum::response::sse::Sse` con *keep-alive* automático.
+3. **Drivers de Base de Datos (`flowrust.toml`):** Permite elegir `"sqlite"`, `"postgres"` o `"mysql"` en `database_driver` para generar el `Cargo.toml` con el driver `sqlx-*` correspondiente.
+4. **Empaquetado Docker (`flowrust dockerize`):** Genera un `Dockerfile` *multi-stage* con usuario no-root (`flowrust`) y `HEALTHCHECK` integrado sobre `/health/live`, más `.dockerignore`.
+
+---
+
+## Ejemplo de Uso
+
+En `flowrust.toml`:
+
+```toml
+[project]
+name = "mi_api"
+version = "0.1.0"
+entry = "src/main.fr"
+database_driver = "postgres"
+```
+
+Generación de imagen:
+
+```powershell
+flowrust build src/main.fr
+flowrust dockerize .
+docker build -t mi-api:latest .
+```
+
+--- SPEC: 11-sourcemaps-and-typecheck.md (11 — Source Maps y Typechecker Semántico Previo) ---
+
+# 11 — Source Maps y Typechecker Semántico Previo
+
+## Estado de Implementación
+- [x] Especificación de `SourceMap` y `typecheck`.
+- [x] `source_map.rs` y `translate_cargo_json_errors` integrados en `flowrust build` (Fase 12).
+- [x] `typecheck.rs` integrado en `flowrust check`, `flowrust build` y `flowrust test` (Fase 12).
+
+---
+
+## Resumen
+
+Para ofrecer una experiencia de depuración de primer nivel sin obligar al desarrollador a leer archivos Rust generados:
+1. **Typechecker Semántico Previo (`typecheck::check_program`):**
+   - Detecta errores antes de invocar a `rustc`:
+     - Nombres duplicados de `entity`, `struct`, `enum` e `interface`.
+     - Relaciones `@has_many` / `@belongs_to` que apuntan a una entidad inexistente.
+     - Colisiones de rutas HTTP (`GET /api/v1/tasks` duplicado).
+     - Uso de `@require_role(...)` en un handler sin parámetro `AuthUser`.
+2. **Source Maps (`source_map::SourceMap`):**
+   - Alinea cada símbolo y función emitida en `.rs` con su línea y columna original en `.fr`.
+   - `flowrust build` invoca `cargo build --message-format=json` y traduce cualquier error de `rustc` a `[archivo.fr:línea:col (cerca de 'simbolo', rust línea N)] mensaje`.
+
+--- SPEC: 12-lsp-and-vscode.md (12 — Language Server (`flowrust-lsp`) y Extensión VS Code) ---
+
+# 12 — Language Server (`flowrust-lsp`) y Extensión VS Code
+
+## Estado de Implementación
+- [x] Especificación de `flowrust-lsp` y extensión VS Code.
+- [x] Crate `crates/flowrust-lsp` con diagnósticos, autocompletado, hover y formateo/reorganización (`textDocument/formatting`) (Fase 13).
+- [x] Extensión `editors/vscode/` con gramática TextMate, icono oficial de FlowRust, *Format Document* (`Shift+Alt+F`) y comando `FlowRust: Formatear y Reorganizar Archivo` (Fase 13).
+
+---
+
+## Resumen
+
+Para brindar soporte completo en editores modernos:
+1. **`flowrust-lsp` (`crates/flowrust-lsp`):**
+   - Servidor **LSP** sobre `stdin`/`stdout` (JSON-RPC 2.0).
+   - **Diagnósticos en vivo (`publishDiagnostics`):** Errores de `parse_source` y `typecheck::check_program` al abrir o editar `.fr`.
+   - **Autocompletado (`completion`):** Palabras clave, tipos (`int`, `str`, `list[T]`, `AuthUser`, `ValidatedJson[T]`, `Page[T]`), atributos `@...` y símbolos declarados en el archivo.
+   - **Hover (`hover`):** Documentación contextual sobre tipos y declaraciones locales.
+   - **Formateo y Reorganización (`textDocument/formatting`):** Ordena y deduplica `import "..."` al inicio del archivo y formatea bloques `{ }` con indentación de 4 espacios mediante `formatter::organize_and_format_source`.
+2. **Extensión VS Code (`editors/vscode/`):**
+   - Incluye el logo oficial (`images/icon.png`), resaltado TextMate (`flowrust.tmLanguage.json`), configuración de llaves/comentarios (`language-configuration.json`) y cliente LSP nativo (`extension.js`) sin requerir `npm install`.
+
+---
+
+## Uso en VS Code
+
+1. Compila el servidor LSP:
+   ```powershell
+   cargo build --release -p flowrust-lsp
+   ```
+2. Copia o enlaza `editors/vscode` en tu carpeta de extensiones de VS Code (`~/.vscode/extensions/flowrust`) y configura `flowrust.lsp.path` apuntando a `flowrust-lsp`.
+3. Usa `Shift+Alt+F` (*Format Document*) o ejecuta **"FlowRust: Formatear y Reorganizar Archivo"** desde la paleta de comandos (`Ctrl+Shift+P`).
+
+--- SPEC: 13-uploads-websockets-and-containers.md (13 — Subida de Archivos (`uploads`), Salas en Tiempo Real (`ws`) y Contenedores Live) ---
+
+# 13 — Subida de Archivos (`uploads`), Salas en Tiempo Real (`ws`) y Contenedores Live
+
+## Estado de Implementación
+- [x] Especificación de `UploadedPayload`, `RealtimeHub` y pruebas con contenedores.
+- [x] `UploadConfig`, `UploadedPayload`, `parse_multipart_parts` y `RealtimeHub` en `flowrust-runtime` (Fase 14).
+- [x] Suite reproducible `docker-compose.test.yml` con PostgreSQL 16 y MySQL 8 (Fase 14).
+
+---
+
+## Resumen
+
+Para aplicaciones interactivas y despliegues multi-base de datos:
+1. **Subida de Archivos y Multipart (`uploads.rs`):**
+   - `UploadConfig` fija el límite máximo de bytes (`max_bytes`) y tipos MIME permitidos (`allowed_content_types`).
+   - `UploadedPayload` valida el request automáticamente y `parse_multipart_parts` extrae campos y archivos (`name`, `filename`, `content_type`, `data`).
+2. **Salas en Tiempo Real / WebSockets (`ws.rs`):**
+   - `RealtimeHub` y `RealtimeMessage` proveen pub/sub multi-suscriptor sobre `tokio::sync::broadcast` para salas y notificaciones en vivo.
+3. **Contenedores Live (`docker-compose.test.yml`):**
+   - Levanta **PostgreSQL 16** y **MySQL 8.0** con `healthcheck` para ejecutar `flowrust migrate up` y pruebas E2E en vivo:
+     ```powershell
+     docker compose -f docker-compose.test.yml up -d
+     flowrust migrate up examples/tasks_api/src/main.fr --database-url postgres://flowrust:flowrust_dev_password@localhost:5432/flowrust_test
+     ```
+
+--- SPEC: 14-fluent-validation.md (Especificación 14: FluentValidation Nativo (`validator` + `ValidationResult`)) ---
+
+# Especificación 14: FluentValidation Nativo (`validator` + `ValidationResult`)
+
+FlowRust incorpora un sistema de validación fluida inspirado en `FluentValidation`, integrado directamente con `Validatable`, `ValidatedJson[T]` y el compilador `.fr`.
+
+---
+
+## 1. Sintaxis Declarativa y Fluida (`validator ... for ...`)
+
+```flowrust
+struct CreateNoteDto {
+    @min_len(3)
+    @max_len(120)
+    title: str
+    @not_empty
+    content: str
+}
+
+validator CreateNoteValidator for CreateNoteDto {
+    rule_for(title)
+        .not_empty()
+        .min_len(3)
+        .max_len(120)
+        .with_message("El título debe tener entre 3 y 120 caracteres")
+
+    rule_for(content)
+        .not_empty()
+        .must(|c| not c.contains("spam"), "No se permite contenido spam")
+
+    when(self.title.starts_with("[URGENTE]")) {
+        rule_for(content).min_len(10)
+    }
+}
+```
+
+- El compilador valida semánticamente (`typecheck`) que `CreateNoteDto` exista y que cada campo en `rule_for(campo)` pertenezca al struct objetivo.
+- Se genera automáticamente `pub struct CreateNoteValidator;` y la implementación `impl Validatable for CreateNoteDto` usando `FluentValidator`.
+
+---
+
+## 2. Acumulación de Errores (`422 Unprocessable Entity`)
+
+A diferencia de la validación *fail-fast*, `FluentValidator` evalúa todas las reglas y devuelve todos los fallos encontrados en una sola respuesta JSON:
+
+```json
+{
+  "codigo": "VALIDATION_ERROR",
+  "mensaje": "Error de validación en los datos enviados",
+  "detalles": {
+    "errores": [
+      {
+        "campo": "email",
+        "codigo": "INVALID_EMAIL",
+        "mensaje": "Debe ingresar un correo electrónico válido"
+      },
+      {
+        "campo": "password",
+        "codigo": "MIN_LENGTH",
+        "mensaje": "La contraseña debe tener al menos 8 caracteres"
+      }
+    ]
+  }
+}
+```
+
+---
+
+## 3. Reglas Disponibles en `RuleBuilder`
+
+| Categoría | Métodos |
+| :--- | :--- |
+| **Cadenas** | `.not_empty()`, `.not_blank()`, `.min_len(n)`, `.max_len(n)`, `.length_between(min, max)`, `.email()`, `.starts_with(p)`, `.ends_with(s)`, `.contains(sub)`, `.alphanumeric()`, `.digits_only()`, `.equal_to(val, msg)`, `.not_equal_to(val, msg)` |
+| **Números** | `.greater_than(n)`, `.greater_than_or_equal(n)`, `.less_than(n)`, `.less_than_or_equal(n)`, `.inclusive_between(min, max)`, `.exclusive_between(min, max)` |
+| **Colecciones** | `.not_empty()`, `.min_items(n)`, `.max_items(n)` |
+| **Personalizadas y Flujo** | `.must(\|v\| ..., msg)`, `.when(cond)`, `.unless(cond)`, `.with_message(msg)`, `.with_code(code)` |
+

@@ -1,0 +1,16 @@
+[package]
+name = "flowrust-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "flowrust"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+flowrust-compiler = { path = "../flowrust-compiler" }
+flowrust-runtime = { path = "../flowrust-runtime" }
+sea-orm.workspace = true
+tokio.workspace = true

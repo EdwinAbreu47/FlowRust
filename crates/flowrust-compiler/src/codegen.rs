@@ -1,0 +1,1683 @@
+use std::collections::BTreeMap;
+
+use crate::{
+    CompileError,
+    ast::*,
+    span::Spanned,
+};
+
+/// Transpila un `Program` AST de FlowRust a código fuente Rust idiomático.
+pub fn generate_rust(program: &Program) -> Result<String, CompileError> {
+    let mut cg = Codegen::new();
+    cg.emit_program(program)?;
+    Ok(cg.out)
+}
+
+/// Genera un `main.rs` ejecutable completo a partir de un `Program` AST.
+/// Si el programa no define `fn main`, genera `AppState` y `#[tokio::main] async fn main()`
+/// conectando automáticamente los módulos con `@group(...)` y handlers del `Mediator`.
+pub fn generate_executable_rust(program: &Program) -> Result<String, CompileError> {
+    let mut body = generate_rust(program)?;
+
+    let has_main = program
+        .items
+        .iter()
+        .any(|item| matches!(&item.node, Item::Function(f) if f.sig.name == "main"));
+
+    if !has_main {
+        let mut grouped_routes: BTreeMap<String, Vec<(&'static str, String)>> = BTreeMap::new();
+        let mut entity_mods: Vec<String> = Vec::new();
+        let mut command_handlers: Vec<(String, bool)> = Vec::new();
+        let mut query_handlers: Vec<(String, bool)> = Vec::new();
+
+        // Detectar si los handlers tienen campo `db`
+        let mut struct_has_db: BTreeMap<String, bool> = BTreeMap::new();
+        for item in &program.items {
+            if let Item::Struct(s) = &item.node {
+                let has_db = s.fields.iter().any(|f| f.node.name == "db");
+                struct_has_db.insert(s.name.clone(), has_db);
+            }
+        }
+
+        for item in &program.items {
+            match &item.node {
+                Item::Entity(e) => {
+                    entity_mods.push(to_snake_case(&e.name));
+                }
+                Item::Mod(m) => {
+                    if let Some(prefix) = find_string_attr(&m.attrs, "group") {
+                        for sub in &m.items {
+                            if let Item::Function(f) = &sub.node {
+                                for &(attr_name, axum_fn) in &[
+                                    ("get", "get"),
+                                    ("post", "post"),
+                                    ("patch", "patch"),
+                                    ("delete", "delete"),
+                                ] {
+                                    if let Some(sub_path) = find_string_attr(&f.sig.attrs, attr_name) {
+                                        let full_path = join_paths(&prefix, &sub_path);
+                                        grouped_routes
+                                            .entry(full_path)
+                                            .or_default()
+                                            .push((axum_fn, format!("{}::{}", m.name, f.sig.name)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Item::Impl(imp) => {
+                    if let Some(trait_ref) = &imp.trait_ref {
+                        let trait_name = type_head_name(&trait_ref.node);
+                        let target_name = type_head_name(&imp.target.node);
+                        let has_db = struct_has_db.get(&target_name).copied().unwrap_or(false);
+                        if trait_name == "CommandHandler" {
+                            command_handlers.push((target_name, has_db));
+                        } else if trait_name == "QueryHandler" {
+                            query_handlers.push((target_name, has_db));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        body.push_str("\n#[derive(Clone)]\npub struct AppState {\n");
+        body.push_str("    pub db: Arc<DatabaseConnection>,\n");
+        body.push_str("    pub mediator: Arc<Mediator>,\n");
+        body.push_str("    pub jwt: JwtConfig,\n");
+        body.push_str("}\n\n");
+        body.push_str("impl AsRef<JwtConfig> for AppState {\n");
+        body.push_str("    fn as_ref(&self) -> &JwtConfig { &self.jwt }\n");
+        body.push_str("}\n\n");
+
+        body.push_str("\npub async fn migrate_entities(db: &DatabaseConnection) -> Result<(), sea_orm::DbErr> {\n");
+        body.push_str("    let backend = db.get_database_backend();\n");
+        body.push_str("    let schema = sea_orm::Schema::new(backend);\n");
+        for em in &entity_mods {
+            body.push_str(&format!(
+                "    let mut stmt_{em} = schema.create_table_from_entity({em}::Entity);\n"
+            ));
+            body.push_str(&format!("    stmt_{em}.if_not_exists();\n"));
+            body.push_str(&format!("    db.execute(backend.build(&stmt_{em})).await?;\n"));
+        }
+        body.push_str("    Ok(())\n");
+        body.push_str("}\n\n");
+
+        body.push_str("#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n");
+        body.push_str("    let cfg = AppConfig::from_env_or_dev();\n");
+        body.push_str("    let mut db_opts = sea_orm::ConnectOptions::new(&cfg.database_url);\n");
+        body.push_str("    if cfg.database_url == \"sqlite::memory:\" {\n");
+        body.push_str("        db_opts.max_connections(1);\n");
+        body.push_str("    }\n");
+        body.push_str("    let db = Arc::new(Database::connect(db_opts).await?);\n");
+        body.push_str("    migrate_entities(&db).await?;\n");
+        body.push_str("    let mut mediator = Mediator::new();\n");
+
+        for (handler, has_db) in &command_handlers {
+            if *has_db {
+                body.push_str(&format!(
+                    "    mediator.register_command({handler} {{ db: Arc::clone(&db) }});\n"
+                ));
+            } else {
+                body.push_str(&format!("    mediator.register_command({handler});\n"));
+            }
+        }
+        for (handler, has_db) in &query_handlers {
+            if *has_db {
+                body.push_str(&format!(
+                    "    mediator.register_query({handler} {{ db: Arc::clone(&db) }});\n"
+                ));
+            } else {
+                body.push_str(&format!("    mediator.register_query({handler});\n"));
+            }
+        }
+
+        body.push_str("    let state = AppState { db: Arc::clone(&db), mediator: Arc::new(mediator), jwt: JwtConfig::new(cfg.jwt_secret.clone(), cfg.jwt_ttl_seconds) };\n");
+        body.push_str("    let limiter = RateLimiter::new(cfg.rate_limit_max, cfg.rate_limit_window_secs);\n");
+        let openapi_json = crate::openapi::generate_openapi_json(program, "FlowRust API", "0.1.0");
+        body.push_str(&format!(
+            "\npub const OPENAPI_SPEC_JSON: &str = {openapi_json:?};\n"
+        ));
+
+        body.push_str("    let app = Router::new()\n");
+        for (full_path, handlers) in &grouped_routes {
+            let chain = handlers
+                .iter()
+                .enumerate()
+                .map(|(idx, (method, fn_path))| {
+                    if idx == 0 {
+                        format!("{method}({fn_path})")
+                    } else {
+                        format!(".{method}({fn_path})")
+                    }
+                })
+                .collect::<String>();
+            body.push_str(&format!("        .route({full_path:?}, {chain})\n"));
+        }
+        body.push_str("        .merge(health_router(Arc::clone(&db)))\n");
+        body.push_str("        .merge(openapi_router(OPENAPI_SPEC_JSON))\n");
+        body.push_str("        .layer(build_cors_layer(&cfg.cors_origins))\n");
+        body.push_str("        .layer(axum::middleware::from_fn_with_state(limiter, rate_limit_middleware))\n");
+        body.push_str("        .layer(axum::middleware::from_fn(request_logging_middleware))\n");
+        body.push_str("        .layer(PropagateRequestIdLayer::x_request_id())\n");
+        body.push_str("        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))\n");
+        body.push_str("        .with_state(state);\n");
+        body.push_str("    let listener = tokio::net::TcpListener::bind(&cfg.server_addr).await?;\n");
+        body.push_str("    println!(\"FlowRust app escuchando en http://{}\", cfg.server_addr);\n");
+        body.push_str("    axum::serve(listener, app).await?;\n");
+        body.push_str("    Ok(())\n");
+        body.push_str("}\n");
+    }
+
+    Ok(body)
+}
+
+struct Codegen {
+    out: String,
+    indent: usize,
+    declarative_validators: BTreeMap<String, Vec<String>>,
+    manual_validators: std::collections::HashSet<String>,
+}
+
+impl Codegen {
+    fn new() -> Self {
+        Self {
+            out: String::new(),
+            indent: 0,
+            declarative_validators: BTreeMap::new(),
+            manual_validators: std::collections::HashSet::new(),
+        }
+    }
+
+    fn push_indent(&mut self) {
+        for _ in 0..self.indent {
+            self.out.push_str("    ");
+        }
+    }
+
+    fn line(&mut self, s: &str) {
+        self.push_indent();
+        self.out.push_str(s);
+        self.out.push('\n');
+    }
+
+    fn emit_program(&mut self, program: &Program) -> Result<(), CompileError> {
+        for item in &program.items {
+            match &item.node {
+                Item::Struct(s) => {
+                    let checks = collect_declarative_checks(s)?;
+                    if !checks.is_empty() {
+                        self.declarative_validators.insert(s.name.clone(), checks);
+                    }
+                }
+                Item::Impl(imp) if imp.trait_ref.is_none() => {
+                    if imp.items.iter().any(|it| {
+                        matches!(&it.node, ImplItem::Function(f) if f.sig.name == "validate" || f.sig.name == "validar")
+                    }) {
+                        self.manual_validators.insert(type_head_name(&imp.target.node));
+                    }
+                }
+                Item::Validator(v) => {
+                    self.manual_validators.insert(v.target.clone());
+                }
+                _ => {}
+            }
+        }
+
+        self.line("#![allow(unused_imports, dead_code)]");
+        self.line("use std::collections::HashMap;");
+        self.line("use std::sync::Arc;");
+        self.line("use axum::{Json, Router, extract::{Path, State}, http::StatusCode, routing::{delete, get, patch, post}};");
+        self.line("use flowrust_runtime::prelude::*;");
+        self.line("use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, Database, DatabaseConnection, EntityTrait, QueryFilter, Set};");
+        self.line("use serde::{Deserialize, Serialize};");
+        self.out.push('\n');
+
+        for item in &program.items {
+            if !matches!(&item.node, Item::Test(_)) {
+                self.emit_item(&item.node)?;
+                self.out.push('\n');
+            }
+        }
+
+        let tests: Vec<&TestDecl> = program
+            .items
+            .iter()
+            .filter_map(|it| match &it.node {
+                Item::Test(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+
+        if !tests.is_empty() {
+            self.line("#[cfg(test)]");
+            self.line("mod flowrust_tests {");
+            self.indent += 1;
+            self.line("use super::*;");
+            self.out.push('\n');
+            for (idx, t) in tests.iter().enumerate() {
+                let fn_name = sanitize_test_name(&t.name, idx);
+                self.line("#[tokio::test]");
+                self.line(&format!("async fn {fn_name}() {{"));
+                self.indent += 1;
+                for stmt in &t.body {
+                    self.emit_stmt(&stmt.node)?;
+                }
+                self.indent -= 1;
+                self.line("}");
+                self.out.push('\n');
+            }
+            self.indent -= 1;
+            self.line("}");
+        }
+        Ok(())
+    }
+
+    fn emit_item(&mut self, item: &Item) -> Result<(), CompileError> {
+        match item {
+            Item::Import(_) | Item::Test(_) => Ok(()),
+            Item::Entity(e) => self.emit_entity(e),
+            Item::Struct(s) => self.emit_struct(s),
+            Item::Enum(e) => self.emit_enum(e),
+            Item::Interface(i) => self.emit_interface(i),
+            Item::Impl(imp) => self.emit_impl(imp),
+            Item::Mod(m) => self.emit_mod(m),
+            Item::Function(f) => self.emit_function(f, false),
+            Item::Validator(v) => self.emit_validator(v),
+        }
+    }
+
+    fn emit_validator(&mut self, v: &ValidatorDecl) -> Result<(), CompileError> {
+        self.line(&format!("pub struct {};", v.name));
+        self.out.push('\n');
+        self.line(&format!("impl {} {{", v.name));
+        self.indent += 1;
+        self.line(&format!(
+            "pub fn validate(model: &{}) -> Result<(), ApiError> {{",
+            v.target
+        ));
+        self.indent += 1;
+        self.line("model.validate()");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+
+        self.line(&format!("impl Validatable for {} {{", v.target));
+        self.indent += 1;
+        self.line("fn validate(&self) -> Result<(), ApiError> {");
+        self.indent += 1;
+        self.line("let mut __validator = FluentValidator::new();");
+        self.emit_validator_rules(&v.rules)?;
+        self.line("__validator.finish()");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        Ok(())
+    }
+
+    fn emit_validator_rules(&mut self, rules: &[Spanned<ValidatorRule>]) -> Result<(), CompileError> {
+        for rule in rules {
+            match &rule.node {
+                ValidatorRule::RuleFor { field, chain } => {
+                    let expr_str = self.emit_validator_chain(&chain.node, field)?;
+                    self.line(&format!("{expr_str};"));
+                }
+                ValidatorRule::When { condition, rules: nested } => {
+                    let cond = self.emit_expr(&condition.node)?;
+                    self.line(&format!("if {cond} {{"));
+                    self.indent += 1;
+                    self.emit_validator_rules(nested)?;
+                    self.indent -= 1;
+                    self.line("}");
+                }
+                ValidatorRule::Unless { condition, rules: nested } => {
+                    let cond = self.emit_expr(&condition.node)?;
+                    self.line(&format!("if !({cond}) {{"));
+                    self.indent += 1;
+                    self.emit_validator_rules(nested)?;
+                    self.indent -= 1;
+                    self.line("}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_validator_chain(&self, expr: &Expr, field: &str) -> Result<String, CompileError> {
+        match expr {
+            Expr::MethodCall {
+                receiver,
+                method,
+                args,
+            } => {
+                let recv = self.emit_validator_chain(&receiver.node, field)?;
+                let mut rendered_args = Vec::with_capacity(args.len());
+                for a in args {
+                    rendered_args.push(self.emit_expr(&a.node)?);
+                }
+                Ok(format!("{recv}.{method}({})", rendered_args.join(", ")))
+            }
+            Expr::Call { callee, args }
+                if matches!(&callee.node, Expr::Ident(name) if name == "rule_for")
+                    && args.len() == 1 =>
+            {
+                Ok(format!("__validator.rule_for(\"{field}\", &self.{field})"))
+            }
+            _ => self.emit_expr(expr),
+        }
+    }
+
+    fn emit_enum(&mut self, e: &EnumDecl) -> Result<(), CompileError> {
+        self.line("#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]");
+        self.line(&format!("pub enum {} {{", e.name));
+        self.indent += 1;
+        for v in &e.variants {
+            match v {
+                EnumVariant::Unit(name) => self.line(&format!("{name},")),
+                EnumVariant::Tuple { name, types } => {
+                    let ts = types
+                        .iter()
+                        .map(|t| self.emit_type(&t.node))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.line(&format!("{name}({ts}),"));
+                }
+                EnumVariant::Struct { name, fields } => {
+                    let fs = fields
+                        .iter()
+                        .map(|f| format!("{}: {}", f.node.name, self.emit_type(&f.node.ty.node)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.line(&format!("{name} {{ {fs} }},"));
+                }
+            }
+        }
+        self.indent -= 1;
+        self.line("}");
+        Ok(())
+    }
+
+    fn emit_entity(&mut self, entity: &EntityDecl) -> Result<(), CompileError> {
+        let mod_name = to_snake_case(&entity.name);
+        let table_name = find_string_attr(&entity.attrs, "table").unwrap_or_else(|| mod_name.clone());
+
+        let mut columns = Vec::new();
+        let mut relations = Vec::new();
+
+        for field in &entity.fields {
+            if let Some(target_entity) = find_named_string_attr(&field.node.attrs, "has_many", "entity")
+                .or_else(|| find_string_attr(&field.node.attrs, "has_many"))
+            {
+                relations.push(EntityRel::HasMany {
+                    variant: to_pascal_case(&field.node.name),
+                    target_mod: to_snake_case(&target_entity),
+                });
+            } else if has_attr(&field.node.attrs, "belongs_to") {
+                let target_entity = find_named_string_attr(&field.node.attrs, "belongs_to", "entity")
+                    .ok_or_else(|| CompileError::CodegenError {
+                        message: format!(
+                            "@belongs_to en '{}.{}' requiere 'entity = \"...\"'",
+                            entity.name, field.node.name
+                        ),
+                    })?;
+                let from_col = find_named_string_attr(&field.node.attrs, "belongs_to", "from")
+                    .ok_or_else(|| CompileError::CodegenError {
+                        message: format!(
+                            "@belongs_to en '{}.{}' requiere 'from = \"...\"'",
+                            entity.name, field.node.name
+                        ),
+                    })?;
+                let to_col = find_named_string_attr(&field.node.attrs, "belongs_to", "to")
+                    .ok_or_else(|| CompileError::CodegenError {
+                        message: format!(
+                            "@belongs_to en '{}.{}' requiere 'to = \"...\"'",
+                            entity.name, field.node.name
+                        ),
+                    })?;
+                relations.push(EntityRel::BelongsTo {
+                    variant: to_pascal_case(&field.node.name),
+                    target_mod: to_snake_case(&target_entity),
+                    from_col: to_pascal_case(&from_col),
+                    to_col: to_pascal_case(&to_col),
+                });
+            } else {
+                columns.push(field);
+            }
+        }
+
+        self.line(&format!("pub mod {mod_name} {{"));
+        self.indent += 1;
+        self.line("use sea_orm::entity::prelude::*;");
+        self.line("use serde::{Deserialize, Serialize};");
+        self.out.push('\n');
+        self.line("#[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Deserialize)]");
+        self.line(&format!("#[sea_orm(table_name = {table_name:?})]"));
+        self.line("pub struct Model {");
+        self.indent += 1;
+
+        for field in &columns {
+            if let Some(pk_attr) = find_attr(&field.node.attrs, "primary_key") {
+                let auto_inc = find_named_bool_arg(pk_attr, "auto_increment");
+                if auto_inc == Some(false) {
+                    self.line("#[sea_orm(primary_key, auto_increment = false)]");
+                } else {
+                    self.line("#[sea_orm(primary_key)]");
+                }
+            }
+            if has_attr(&field.node.attrs, "unique") {
+                self.line("#[sea_orm(unique)]");
+            }
+            if has_attr(&field.node.attrs, "nullable") {
+                self.line("#[sea_orm(nullable)]");
+            }
+            if let Some(def) = find_string_attr(&field.node.attrs, "default") {
+                self.line(&format!("#[sea_orm(default_value = {def:?})]"));
+            }
+            let ty = self.emit_type(&field.node.ty.node);
+            self.line(&format!("pub {}: {ty},", field.node.name));
+        }
+
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+        self.line("#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]");
+        if relations.is_empty() {
+            self.line("pub enum Relation {}");
+        } else {
+            self.line("pub enum Relation {");
+            self.indent += 1;
+            for rel in &relations {
+                match rel {
+                    EntityRel::HasMany {
+                        variant,
+                        target_mod,
+                    } => {
+                        self.line(&format!("#[sea_orm(has_many = \"super::{target_mod}::Entity\")]"));
+                        self.line(&format!("{variant},"));
+                    }
+                    EntityRel::BelongsTo {
+                        variant,
+                        target_mod,
+                        from_col,
+                        to_col,
+                    } => {
+                        self.line("#[sea_orm(");
+                        self.indent += 1;
+                        self.line(&format!("belongs_to = \"super::{target_mod}::Entity\","));
+                        self.line(&format!("from = \"Column::{from_col}\","));
+                        self.line(&format!("to = \"super::{target_mod}::Column::{to_col}\""));
+                        self.indent -= 1;
+                        self.line(")]");
+                        self.line(&format!("{variant},"));
+                    }
+                }
+            }
+            self.indent -= 1;
+            self.line("}");
+        }
+
+        // Emitir impl Related<...> para cada entidad destino única
+        let mut emitted_targets = std::collections::HashSet::new();
+        for rel in &relations {
+            let (variant, target_mod) = match rel {
+                EntityRel::HasMany { variant, target_mod } => (variant, target_mod),
+                EntityRel::BelongsTo { variant, target_mod, .. } => (variant, target_mod),
+            };
+            if emitted_targets.insert(target_mod.clone()) {
+                self.out.push('\n');
+                self.line(&format!("impl Related<super::{target_mod}::Entity> for Entity {{"));
+                self.indent += 1;
+                self.line("fn to() -> RelationDef {");
+                self.indent += 1;
+                self.line(&format!("Relation::{variant}.def()"));
+                self.indent -= 1;
+                self.line("}");
+                self.indent -= 1;
+                self.line("}");
+            }
+        }
+
+        self.out.push('\n');
+        self.line("impl ActiveModelBehavior for ActiveModel {}");
+        self.indent -= 1;
+        self.line("}");
+
+        // Alias ergonómicos para uso directo desde FlowRust
+        self.line(&format!("pub type {} = {mod_name}::Entity;", entity.name));
+        self.line(&format!("pub type {}Model = {mod_name}::Model;", entity.name));
+        self.line(&format!("pub type {}Column = {mod_name}::Column;", entity.name));
+        self.line(&format!("pub type {}ActiveModel = {mod_name}::ActiveModel;", entity.name));
+        Ok(())
+    }
+
+    fn emit_struct(&mut self, s: &StructDecl) -> Result<(), CompileError> {
+        let is_service = s.fields.iter().any(|f| {
+            let head = type_head_name(&f.node.ty.node);
+            matches!(head.as_str(), "Arc" | "DatabaseConnection" | "Mediator" | "JwtConfig")
+        });
+        if is_service {
+            self.line("#[derive(Clone)]");
+        } else {
+            self.line("#[derive(Debug, Clone, Serialize, Deserialize)]");
+        }
+        self.line(&format!("pub struct {} {{", s.name));
+        self.indent += 1;
+        for field in &s.fields {
+            let ty = self.emit_type(&field.node.ty.node);
+            self.line(&format!("pub {}: {ty},", field.node.name));
+        }
+        self.indent -= 1;
+        self.line("}");
+
+        if !self.manual_validators.contains(&s.name)
+            && let Some(checks) = self.declarative_validators.get(&s.name).cloned()
+        {
+            self.out.push('\n');
+            self.line(&format!("impl Validatable for {} {{", s.name));
+            self.indent += 1;
+            self.line("fn validate(&self) -> Result<(), ApiError> {");
+            self.indent += 1;
+            for chk in checks {
+                self.line(&chk);
+            }
+            self.line("Ok(())");
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+        }
+        Ok(())
+    }
+
+    fn emit_interface(&mut self, iface: &InterfaceDecl) -> Result<(), CompileError> {
+        self.line("#[async_trait]");
+        self.line(&format!("pub trait {}: Send + Sync {{", iface.name));
+        self.indent += 1;
+        for m in &iface.methods {
+            let sig = self.format_fn_sig(&m.node, false);
+            self.line(&format!("{sig};"));
+        }
+        self.indent -= 1;
+        self.line("}");
+        Ok(())
+    }
+
+    fn emit_impl(&mut self, imp: &ImplDecl) -> Result<(), CompileError> {
+        let target = self.emit_type(&imp.target.node);
+
+        let is_validatable_impl = imp.trait_ref.is_none()
+            && imp.items.iter().any(|it| {
+                matches!(&it.node, ImplItem::Function(f) if f.sig.name == "validate" || f.sig.name == "validar")
+            });
+
+        if let Some(trait_ref) = &imp.trait_ref {
+            let tr = self.emit_type(&trait_ref.node);
+            if tr.starts_with("CommandHandler") || tr.starts_with("QueryHandler") {
+                self.line("#[async_trait]");
+            }
+            self.line(&format!("impl {tr} for {target} {{"));
+        } else if is_validatable_impl {
+            self.line(&format!("impl Validatable for {target} {{"));
+        } else {
+            self.line(&format!("impl {target} {{"));
+        }
+
+        self.indent += 1;
+        for item in &imp.items {
+            match &item.node {
+                ImplItem::TypeAlias { name, ty } => {
+                    let ty_str = self.emit_type(&ty.node);
+                    self.line(&format!("type {name} = {ty_str};"));
+                }
+                ImplItem::Function(f) => {
+                    if is_validatable_impl
+                        && (f.sig.name == "validate" || f.sig.name == "validar")
+                    {
+                        let mut normalized = f.clone();
+                        normalized.sig.name = "validate".to_string();
+                        let extra = self
+                            .declarative_validators
+                            .get(&target)
+                            .cloned()
+                            .unwrap_or_default();
+                        self.emit_function_with_prelude(&normalized, false, &extra)?;
+                    } else {
+                        self.emit_function(f, false)?;
+                    }
+                }
+            }
+        }
+        self.indent -= 1;
+        self.line("}");
+        Ok(())
+    }
+
+    fn emit_mod(&mut self, m: &ModDecl) -> Result<(), CompileError> {
+        let is_route_group = find_string_attr(&m.attrs, "group").is_some();
+        self.line(&format!("pub mod {} {{", m.name));
+        self.indent += 1;
+        self.line("use super::*;");
+        self.out.push('\n');
+
+        let mut routes: BTreeMap<String, Vec<(&'static str, String)>> = BTreeMap::new();
+
+        for item in &m.items {
+            if let Item::Function(f) = &item.node {
+                for &(attr_name, axum_fn) in &[
+                    ("get", "get"),
+                    ("post", "post"),
+                    ("patch", "patch"),
+                    ("delete", "delete"),
+                ] {
+                    if let Some(path) = find_string_attr(&f.sig.attrs, attr_name) {
+                        routes
+                            .entry(path)
+                            .or_default()
+                            .push((axum_fn, f.sig.name.clone()));
+                    }
+                }
+                self.emit_function(f, true)?;
+                self.out.push('\n');
+            } else {
+                self.emit_item(&item.node)?;
+            }
+        }
+
+        if is_route_group {
+            self.line("pub fn router() -> Router<AppState> {");
+            self.indent += 1;
+            self.line("Router::new()");
+            self.indent += 1;
+            for (path, handlers) in &routes {
+                let chain = handlers
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (method, fn_name))| {
+                        if idx == 0 {
+                            format!("{method}({fn_name})")
+                        } else {
+                            format!(".{method}({fn_name})")
+                        }
+                    })
+                    .collect::<String>();
+                self.line(&format!(".route({path:?}, {chain})"));
+            }
+            self.indent -= 1;
+            self.indent -= 1;
+            self.line("}");
+        }
+
+        self.indent -= 1;
+        self.line("}");
+        Ok(())
+    }
+
+    fn emit_function(&mut self, f: &FnDecl, is_pub: bool) -> Result<(), CompileError> {
+        self.emit_function_with_prelude(f, is_pub, &[])
+    }
+
+    fn emit_function_with_prelude(
+        &mut self,
+        f: &FnDecl,
+        is_pub: bool,
+        prelude_lines: &[String],
+    ) -> Result<(), CompileError> {
+        let sig = self.format_fn_sig(&f.sig, is_pub);
+        self.line(&format!("{sig} {{"));
+        self.indent += 1;
+
+        for line in prelude_lines {
+            self.line(line);
+        }
+
+        if let Some(attr) = find_attr(&f.sig.attrs, "require_role") {
+            let roles = collect_string_args(attr);
+            if !roles.is_empty() {
+                let auth_param = find_auth_user_param_name(&f.sig.params).ok_or_else(|| {
+                    CompileError::CodegenError {
+                        message: format!(
+                            "@require_role en '{}' requiere un parámetro de tipo AuthUser",
+                            f.sig.name
+                        ),
+                    }
+                })?;
+                if roles.len() == 1 {
+                    self.line(&format!("require_role(&{auth_param}, {:?})?;", roles[0]));
+                } else {
+                    let list = roles
+                        .iter()
+                        .map(|r| format!("{r:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.line(&format!("require_any_role(&{auth_param}, &[{list}])?;"));
+                }
+            }
+        }
+
+        for stmt in &f.body {
+            self.emit_stmt(&stmt.node)?;
+        }
+
+        self.indent -= 1;
+        self.line("}");
+        Ok(())
+    }
+
+    fn format_fn_sig(&self, sig: &FnSig, is_pub: bool) -> String {
+        let vis = if is_pub { "pub " } else { "" };
+        let async_kw = if sig.is_async { "async " } else { "" };
+        let params = sig
+            .params
+            .iter()
+            .map(|p| self.emit_param(&p.node))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ret = match &sig.return_type {
+            Some(ty) => format!(" -> {}", self.emit_type(&ty.node)),
+            None => String::new(),
+        };
+        format!("{vis}{async_kw}fn {}({params}){ret}", sig.name)
+    }
+
+    fn emit_param(&self, param: &Param) -> String {
+        match param {
+            Param::SelfParam { by_ref, mutable } => match (by_ref, mutable) {
+                (true, true) => "&mut self".to_string(),
+                (true, false) => "&self".to_string(),
+                (false, true) => "mut self".to_string(),
+                (false, false) => "self".to_string(),
+            },
+            Param::Typed { pattern, ty } => {
+                let (pat_str, is_ref, is_mut) = self.emit_param_pattern(pattern);
+                let mut ty_str = self.emit_type(&ty.node);
+                if matches!(pattern, ParamPattern::Ident { .. }) {
+                    if is_mut {
+                        ty_str = format!("&mut {ty_str}");
+                    } else if is_ref {
+                        ty_str = if ty_str == "String" {
+                            "&str".to_string()
+                        } else {
+                            format!("&{ty_str}")
+                        };
+                    }
+                }
+                format!("{pat_str}: {ty_str}")
+            }
+        }
+    }
+
+    fn emit_param_pattern(&self, pattern: &ParamPattern) -> (String, bool, bool) {
+        match pattern {
+            ParamPattern::Ident {
+                name,
+                by_ref,
+                mutable,
+            } => (name.clone(), *by_ref, *mutable),
+            ParamPattern::TupleStruct { path, inner } => {
+                let (inner_str, _, _) = self.emit_param_pattern(inner);
+                let p = if path.len() == 1 && path[0] == "Query" {
+                    "axum::extract::Query".to_string()
+                } else {
+                    path.join("::")
+                };
+                (format!("{p}({inner_str})"), false, false)
+            }
+        }
+    }
+
+    fn emit_type(&self, ty: &TypeExpr) -> String {
+        match ty {
+            TypeExpr::Unit => "()".to_string(),
+            TypeExpr::Tuple(elems) => {
+                let inner = elems
+                    .iter()
+                    .map(|e| self.emit_type(&e.node))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("({inner})")
+            }
+            TypeExpr::Named { path, generics } => {
+                let base = if path.len() == 1 {
+                    match path[0].as_str() {
+                        "int" => "i64".to_string(),
+                        "float" => "f64".to_string(),
+                        "str" => "String".to_string(),
+                        "bool" => "bool".to_string(),
+                        "list" => "Vec".to_string(),
+                        "map" => "HashMap".to_string(),
+                        "Query" if !generics.is_empty() => "axum::extract::Query".to_string(),
+                        other => other.to_string(),
+                    }
+                } else {
+                    path.join("::")
+                };
+                if generics.is_empty() {
+                    base
+                } else {
+                    let g = generics
+                        .iter()
+                        .map(|t| self.emit_type(&t.node))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{base}<{g}>")
+                }
+            }
+        }
+    }
+
+    fn emit_stmt(&mut self, stmt: &Stmt) -> Result<(), CompileError> {
+        match stmt {
+            Stmt::Let {
+                name,
+                mutable,
+                ty,
+                value,
+            } => {
+                let mut_kw = if *mutable { "mut " } else { "" };
+                let ty_ann = ty
+                    .as_ref()
+                    .map(|t| format!(": {}", self.emit_type(&t.node)))
+                    .unwrap_or_default();
+                let val = self.emit_expr(&value.node)?;
+                self.line(&format!("let {mut_kw}{name}{ty_ann} = {val};"));
+            }
+            Stmt::Return(expr) => match expr {
+                Some(e) => {
+                    let val = self.emit_expr(&e.node)?;
+                    self.line(&format!("return {val};"));
+                }
+                None => self.line("return;"),
+            },
+            Stmt::If {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                let cond = self.emit_expr(&condition.node)?;
+                self.line(&format!("if {cond} {{"));
+                self.indent += 1;
+                for s in then_block {
+                    self.emit_stmt(&s.node)?;
+                }
+                self.indent -= 1;
+                if let Some(eb) = else_block {
+                    self.line("} else {");
+                    self.indent += 1;
+                    for s in eb {
+                        self.emit_stmt(&s.node)?;
+                    }
+                    self.indent -= 1;
+                }
+                self.line("}");
+            }
+            Stmt::While { condition, body } => {
+                let cond = self.emit_expr(&condition.node)?;
+                self.line(&format!("while {cond} {{"));
+                self.indent += 1;
+                for s in body {
+                    self.emit_stmt(&s.node)?;
+                }
+                self.indent -= 1;
+                self.line("}");
+            }
+            Stmt::For { var, iter, body } => {
+                let it = self.emit_expr(&iter.node)?;
+                self.line(&format!("for {var} in {it} {{"));
+                self.indent += 1;
+                for s in body {
+                    self.emit_stmt(&s.node)?;
+                }
+                self.indent -= 1;
+                self.line("}");
+            }
+            Stmt::Match { scrutinee, arms } => {
+                let sc = self.emit_expr(&scrutinee.node)?;
+                self.line(&format!("match {sc} {{"));
+                self.indent += 1;
+                for arm in arms {
+                    match &arm.body {
+                        MatchBody::Expr(e) => {
+                            let val = self.emit_expr(&e.node)?;
+                            self.line(&format!("{} => {val},", arm.pattern));
+                        }
+                        MatchBody::Return(ret) => match ret {
+                            Some(e) => {
+                                let val = self.emit_expr(&e.node)?;
+                                self.line(&format!("{} => return {val},", arm.pattern));
+                            }
+                            None => self.line(&format!("{} => return,", arm.pattern)),
+                        },
+                        MatchBody::Block(blk) => {
+                            self.line(&format!("{} => {{", arm.pattern));
+                            self.indent += 1;
+                            for s in blk {
+                                self.emit_stmt(&s.node)?;
+                            }
+                            self.indent -= 1;
+                            self.line("}");
+                        }
+                    }
+                }
+                self.indent -= 1;
+                self.line("}");
+            }
+            Stmt::Expr(e) => {
+                let val = self.emit_expr(&e.node)?;
+                self.line(&format!("{val};"));
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_expr(&self, expr: &Expr) -> Result<String, CompileError> {
+        Ok(match expr {
+            Expr::Unit => "()".to_string(),
+            Expr::Int(v) => v.to_string(),
+            Expr::Float(v) => v.to_string(),
+            Expr::Str(s) => format!("{s:?}"),
+            Expr::FStr(tpl) => emit_fstring(tpl)?,
+            Expr::Bool(b) => b.to_string(),
+            Expr::Ident(name) => name.clone(),
+            Expr::Path(segs) => segs.join("::"),
+            Expr::Unary { op, expr } => {
+                let inner = self.emit_expr(&expr.node)?;
+                match op {
+                    UnaryOp::Not => format!("!({inner})"),
+                    UnaryOp::Neg => format!("-({inner})"),
+                }
+            }
+            Expr::Ref(inner) => format!("&{}", self.emit_expr(&inner.node)?),
+            Expr::Binary { left, op, right } => {
+                let l = self.emit_expr(&left.node)?;
+                let r = self.emit_expr(&right.node)?;
+                let op_str = match op {
+                    BinaryOp::Or => "||",
+                    BinaryOp::And => "&&",
+                    BinaryOp::Eq => "==",
+                    BinaryOp::NotEq => "!=",
+                    BinaryOp::Lt => "<",
+                    BinaryOp::LtEq => "<=",
+                    BinaryOp::Gt => ">",
+                    BinaryOp::GtEq => ">=",
+                    BinaryOp::Add => "+",
+                    BinaryOp::Sub => "-",
+                    BinaryOp::Mul => "*",
+                    BinaryOp::Div => "/",
+                    BinaryOp::Mod => "%",
+                };
+                format!("{l} {op_str} {r}")
+            }
+            Expr::Call { callee, args } => {
+                let c = self.emit_expr(&callee.node)?;
+                let a = args
+                    .iter()
+                    .map(|arg| self.emit_expr(&arg.node))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join(", ");
+                if c == "assert" || c == "assert_eq" {
+                    format!("{c}!({a})")
+                } else {
+                    format!("{c}({a})")
+                }
+            }
+            Expr::MethodCall {
+                receiver,
+                method,
+                args,
+            } => {
+                let r = self.emit_expr(&receiver.node)?;
+                let a = args
+                    .iter()
+                    .map(|arg| self.emit_expr(&arg.node))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join(", ");
+                let sep = if is_static_type_or_path(&receiver.node) { "::" } else { "." };
+                format!("{r}{sep}{method}({a})")
+            }
+            Expr::Field { receiver, field } => {
+                let r = self.emit_expr(&receiver.node)?;
+                let sep = if is_static_path_expr(&receiver.node) { "::" } else { "." };
+                format!("{r}{sep}{field}")
+            }
+            Expr::Await(inner) => format!("{}.await", self.emit_expr(&inner.node)?),
+            Expr::Try(inner) => format!("{}?", self.emit_expr(&inner.node)?),
+            Expr::StructInit {
+                path,
+                fields,
+                spread,
+            } => {
+                let mut parts = Vec::new();
+                for f in fields {
+                    let v = self.emit_expr(&f.value.node)?;
+                    parts.push(format!("{}: {v}", f.name));
+                }
+                if let Some(sp) = spread {
+                    parts.push(format!("..{}", self.emit_expr(&sp.node)?));
+                }
+                format!("{} {{ {} }}", path.join("::"), parts.join(", "))
+            }
+            Expr::Tuple(elems) => {
+                let inner = elems
+                    .iter()
+                    .map(|e| self.emit_expr(&e.node))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join(", ");
+                format!("({inner})")
+            }
+            Expr::List(elems) => {
+                let inner = elems
+                    .iter()
+                    .map(|e| self.emit_expr(&e.node))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join(", ");
+                format!("vec![{inner}]")
+            }
+            Expr::Index { target, index } => {
+                let t = self.emit_expr(&target.node)?;
+                let idx = self.emit_expr(&index.node)?;
+                format!("{t}[{idx}]")
+            }
+            Expr::Closure { params, body } => {
+                let p = params.join(", ");
+                let b = self.emit_expr(&body.node)?;
+                format!("|{p}| {b}")
+            }
+        })
+    }
+}
+
+fn emit_fstring(tpl: &str) -> Result<String, CompileError> {
+    let mut fmt = String::new();
+    let mut args = Vec::new();
+    let mut chars = tpl.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '{' {
+            if chars.peek() == Some(&'{') {
+                chars.next();
+                fmt.push_str("{{");
+                continue;
+            }
+            let mut expr = String::new();
+            let mut closed = false;
+            for inner in chars.by_ref() {
+                if inner == '}' {
+                    closed = true;
+                    break;
+                }
+                expr.push(inner);
+            }
+            if !closed {
+                return Err(CompileError::CodegenError {
+                    message: format!("Llave '{{' sin cerrar en f-string: {tpl}"),
+                });
+            }
+            fmt.push_str("{}");
+            args.push(expr.trim().to_string());
+        } else if ch == '}' {
+            if chars.peek() == Some(&'}') {
+                chars.next();
+                fmt.push_str("}}");
+            } else {
+                return Err(CompileError::CodegenError {
+                    message: format!("Llave '}}' inesperada en f-string: {tpl}"),
+                });
+            }
+        } else {
+            fmt.push(ch);
+        }
+    }
+
+    if args.is_empty() {
+        Ok(format!("format!({fmt:?})"))
+    } else {
+        Ok(format!("format!({fmt:?}, {})", args.join(", ")))
+    }
+}
+
+enum EntityRel {
+    HasMany {
+        variant: String,
+        target_mod: String,
+    },
+    BelongsTo {
+        variant: String,
+        target_mod: String,
+        from_col: String,
+        to_col: String,
+    },
+}
+
+/// Resumen estructural de una entidad para inspección de migraciones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityMigrationSummary {
+    pub entity: String,
+    pub table: String,
+    pub columns: Vec<String>,
+    pub relations: Vec<String>,
+}
+
+/// Extrae el plan de migraciones desde las entidades declaradas en el AST.
+pub fn generate_migration_plan(program: &Program) -> Vec<EntityMigrationSummary> {
+    let mut plan = Vec::new();
+    for item in &program.items {
+        if let Item::Entity(e) = &item.node {
+            let table = find_string_attr(&e.attrs, "table")
+                .unwrap_or_else(|| to_snake_case(&e.name));
+            let mut columns = Vec::new();
+            let mut relations = Vec::new();
+            for f in &e.fields {
+                if has_attr(&f.node.attrs, "has_many") {
+                    relations.push(format!("has_many: {}", f.node.name));
+                } else if has_attr(&f.node.attrs, "belongs_to") {
+                    relations.push(format!("belongs_to: {}", f.node.name));
+                } else {
+                    columns.push(f.node.name.clone());
+                }
+            }
+            plan.push(EntityMigrationSummary {
+                entity: e.name.clone(),
+                table,
+                columns,
+                relations,
+            });
+        }
+    }
+    plan
+}
+
+/// Genera DDL SQL (`CREATE TABLE IF NOT EXISTS`) legible para inspección desde CLI.
+pub fn generate_migration_sql(program: &Program) -> String {
+    generate_migration_steps(program)
+        .into_iter()
+        .map(|(_, up, _)| format!("{up};\n\n"))
+        .collect()
+}
+
+/// Genera pasos de migración `(id, up_sql, down_sql)` desde las entidades del AST.
+pub fn generate_migration_steps(program: &Program) -> Vec<(String, String, String)> {
+    let mut steps = Vec::new();
+    let mut idx = 1usize;
+    for item in &program.items {
+        if let Item::Entity(e) = &item.node {
+            let table = find_string_attr(&e.attrs, "table")
+                .unwrap_or_else(|| to_snake_case(&e.name));
+            let mut defs = Vec::new();
+            for f in &e.fields {
+                if has_attr(&f.node.attrs, "has_many") || has_attr(&f.node.attrs, "belongs_to") {
+                    continue;
+                }
+                let mut col_def = format!("    {} {}", f.node.name, sql_type_for(&f.node.ty.node));
+                if has_attr(&f.node.attrs, "primary_key") {
+                    col_def.push_str(" PRIMARY KEY");
+                }
+                if has_attr(&f.node.attrs, "unique") {
+                    col_def.push_str(" UNIQUE");
+                }
+                if !is_option_type(&f.node.ty.node) && !has_attr(&f.node.attrs, "nullable") {
+                    col_def.push_str(" NOT NULL");
+                }
+                defs.push(col_def);
+            }
+            let id = format!("{idx:03}_create_{table}");
+            let up_sql = format!("CREATE TABLE IF NOT EXISTS {table} (\n{}\n)", defs.join(",\n"));
+            let down_sql = format!("DROP TABLE IF EXISTS {table}");
+            steps.push((id, up_sql, down_sql));
+            idx += 1;
+        }
+    }
+    steps
+}
+
+fn collect_declarative_checks(s: &StructDecl) -> Result<Vec<String>, CompileError> {
+    let mut checks = Vec::new();
+    for field in &s.fields {
+        let fname = &field.node.name;
+        for attr in &field.node.attrs {
+            match attr.node.name.as_str() {
+                "not_empty" => {
+                    checks.push(format!(
+                        "if self.{fname}.trim().is_empty() {{ return Err(ApiError::validation({fname:?}, \"Field must not be empty\")); }}"
+                    ));
+                }
+                "min_len" => {
+                    if let Some(AttrArg::Positional(expr)) = attr.node.args.first()
+                        && let Expr::Int(n) = expr.node
+                    {
+                        checks.push(format!(
+                            "if self.{fname}.trim().chars().count() < {n} {{ return Err(ApiError::validation({fname:?}, \"Must be at least {n} characters\")); }}"
+                        ));
+                    }
+                }
+                "max_len" => {
+                    if let Some(AttrArg::Positional(expr)) = attr.node.args.first()
+                        && let Expr::Int(n) = expr.node
+                    {
+                        checks.push(format!(
+                            "if self.{fname}.trim().chars().count() > {n} {{ return Err(ApiError::validation({fname:?}, \"Must be at most {n} characters\")); }}"
+                        ));
+                    }
+                }
+                "email" => {
+                    checks.push(format!(
+                        "if !self.{fname}.contains('@') || !self.{fname}.contains('.') {{ return Err(ApiError::validation({fname:?}, \"Invalid email format\")); }}"
+                    ));
+                }
+                "range" => {
+                    if let (
+                        Some(AttrArg::Positional(min_e)),
+                        Some(AttrArg::Positional(max_e)),
+                    ) = (attr.node.args.first(), attr.node.args.get(1))
+                        && let (Expr::Int(min_v), Expr::Int(max_v)) = (&min_e.node, &max_e.node)
+                    {
+                        checks.push(format!(
+                            "if self.{fname} < {min_v} || self.{fname} > {max_v} {{ return Err(ApiError::validation({fname:?}, \"Value must be between {min_v} and {max_v}\")); }}"
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(checks)
+}
+
+fn sql_type_for(ty: &TypeExpr) -> &'static str {
+    match ty {
+        TypeExpr::Named { path, generics } => match path.last().map(String::as_str) {
+            Some("Option") => generics.first().map(|g| sql_type_for(&g.node)).unwrap_or("TEXT"),
+            Some("int") => "INTEGER",
+            Some("float") => "REAL",
+            Some("bool") => "BOOLEAN",
+            _ => "TEXT",
+        },
+        _ => "TEXT",
+    }
+}
+
+fn is_option_type(ty: &TypeExpr) -> bool {
+    matches!(ty, TypeExpr::Named { path, .. } if path.last().map(String::as_str) == Some("Option"))
+}
+
+fn find_attr<'a>(attrs: &'a [Spanned<Attribute>], name: &str) -> Option<&'a Attribute> {
+    attrs.iter().find(|a| a.node.name == name).map(|a| &a.node)
+}
+
+fn join_paths(prefix: &str, sub: &str) -> String {
+    let p = prefix.trim_end_matches('/');
+    if sub == "/" || sub.is_empty() {
+        if p.is_empty() { "/".to_string() } else { p.to_string() }
+    } else if sub.starts_with('/') {
+        format!("{p}{sub}")
+    } else {
+        format!("{p}/{sub}")
+    }
+}
+
+fn sanitize_test_name(name: &str, idx: usize) -> String {
+    let mut slug: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while slug.contains("__") {
+        slug = slug.replace("__", "_");
+    }
+    let slug = slug.trim_matches('_');
+    if slug.is_empty() {
+        format!("test_{idx}")
+    } else {
+        format!("test_{slug}")
+    }
+}
+
+fn is_static_type_or_path(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(name) => name.chars().next().is_some_and(|c| c.is_ascii_uppercase()),
+        Expr::Path(_) => true,
+        _ => false,
+    }
+}
+
+fn is_static_path_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(name) => name.chars().next().is_some_and(|c| c.is_ascii_uppercase()),
+        Expr::Path(_) => true,
+        Expr::Field { receiver, field } => {
+            is_static_path_expr(&receiver.node)
+                && field.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        }
+        _ => false,
+    }
+}
+
+fn has_attr(attrs: &[Spanned<Attribute>], name: &str) -> bool {
+    attrs.iter().any(|a| a.node.name == name)
+}
+
+fn find_string_attr(attrs: &[Spanned<Attribute>], name: &str) -> Option<String> {
+    for attr in attrs {
+        if attr.node.name == name
+            && let Some(AttrArg::Positional(expr)) = attr.node.args.first()
+            && let Expr::Str(s) = &expr.node
+        {
+            return Some(s.clone());
+        }
+    }
+    None
+}
+
+fn collect_string_args(attr: &Attribute) -> Vec<String> {
+    attr.args
+        .iter()
+        .filter_map(|arg| match arg {
+            AttrArg::Positional(expr) => match &expr.node {
+                Expr::Str(s) => Some(s.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn find_auth_user_param_name(params: &[Spanned<Param>]) -> Option<String> {
+    for p in params {
+        if let Param::Typed {
+            pattern: ParamPattern::Ident { name, .. },
+            ty,
+        } = &p.node
+            && type_head_name(&ty.node) == "AuthUser"
+        {
+            return Some(name.clone());
+        }
+    }
+    None
+}
+
+fn find_named_string_attr(attrs: &[Spanned<Attribute>], name: &str, key: &str) -> Option<String> {
+    let attr = find_attr(attrs, name)?;
+    for arg in &attr.args {
+        if let AttrArg::Named { key: k, value } = arg
+            && k == key
+            && let Expr::Str(s) = &value.node
+        {
+            return Some(s.clone());
+        }
+    }
+    None
+}
+
+fn find_named_bool_arg(attr: &Attribute, key: &str) -> Option<bool> {
+    for arg in &attr.args {
+        if let AttrArg::Named { key: k, value } = arg
+            && k == key
+            && let Expr::Bool(b) = &value.node
+        {
+            return Some(*b);
+        }
+    }
+    None
+}
+
+fn to_pascal_case(s: &str) -> String {
+    s.split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+fn type_head_name(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { path, .. } => path.last().cloned().unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn to_snake_case(s: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if ch.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::compile_to_rust;
+
+    #[test]
+    fn translates_types_operators_fstrings_and_borrows() {
+        let src = r#"
+interface Greeter {
+    async fn greet(ref self, ref name: str) -> str
+}
+
+fn check_items(mut items: list[int], active: bool) -> str {
+    if not active or items.is_empty() {
+        return f"vacio: {items.len()}"
+    }
+    return "ok"
+}
+"#;
+        let rust = compile_to_rust(src).unwrap();
+        assert!(rust.contains("pub trait Greeter: Send + Sync"));
+        assert!(rust.contains("async fn greet(&self, name: &str) -> String;"));
+        assert!(rust.contains("fn check_items(items: &mut Vec<i64>, active: bool) -> String"));
+        assert!(rust.contains("if !(active) || items.is_empty()"));
+        assert!(rust.contains("format!(\"vacio: {}\", items.len())"));
+    }
+
+    #[test]
+    fn transpiles_tasks_api_example() {
+        let src = include_str!("../../../examples/tasks_api/src/main.fr");
+        let rust = super::generate_executable_rust(&crate::parse_source(src).unwrap()).unwrap();
+        assert!(rust.contains("pub mod task"));
+        assert!(rust.contains("impl Validatable for CreateTaskDto"));
+        assert!(rust.contains("require_role(&auth, \"member\")?;"));
+        assert!(rust.contains(".route(\"/api/v1/tasks\", get(tasks_routes::list_my_tasks).post(tasks_routes::create_task))"));
+    }
+
+    #[test]
+    fn emits_seaorm_relations_and_migration_sql() {
+        let src = r#"
+@table("users")
+entity User {
+    @primary_key
+    id: int
+    @unique
+    email: str
+    @has_many(entity = "Task")
+    tasks: list[Task]
+}
+
+@table("tasks")
+entity Task {
+    @primary_key(auto_increment = false)
+    id: int
+    owner_id: int
+    @belongs_to(entity = "User", from = "owner_id", to = "id")
+    owner: Option[User]
+}
+"#;
+        let program = crate::parse_source(src).unwrap();
+        let rust = super::generate_rust(&program).unwrap();
+        assert!(rust.contains("has_many = \"super::task::Entity\""));
+        assert!(rust.contains("belongs_to = \"super::user::Entity\""));
+        assert!(rust.contains("impl Related<super::user::Entity> for Entity"));
+        assert!(rust.contains("auto_increment = false"));
+
+        let sql = super::generate_migration_sql(&program);
+        assert!(sql.contains("CREATE TABLE IF NOT EXISTS users"));
+        assert!(sql.contains("email TEXT UNIQUE NOT NULL"));
+        assert!(!sql.contains("tasks TEXT"));
+    }
+
+    #[test]
+    fn generates_declarative_and_combined_validation_and_patch_delete_routes() {
+        let src = r#"
+struct RegisterDto {
+    @email
+    email: str
+    @min_len(8)
+    @max_len(64)
+    password: str
+    @range(18, 120)
+    age: int
+}
+
+struct UpdateDto {
+    @not_empty
+    title: str
+}
+
+impl UpdateDto {
+    fn validate(ref self) -> Result[(), ApiError] {
+        if self.title == "forbidden" {
+            return Err(ApiError::validation("title", "Title is reserved"))
+        }
+        return Ok(())
+    }
+}
+
+@group("/api/v1/items")
+mod item_routes {
+    @patch("/{id}")
+    async fn update_item(Path(id): Path[int], ValidatedJson(dto): ValidatedJson[UpdateDto]) -> Result[StatusCode, ApiError] {
+        return Ok(StatusCode::OK)
+    }
+
+    @delete("/{id}")
+    async fn delete_item(Path(id): Path[int]) -> Result[StatusCode, ApiError] {
+        return Ok(StatusCode::NO_CONTENT)
+    }
+}
+"#;
+        let rust = compile_to_rust(src).unwrap();
+        assert!(rust.contains("impl Validatable for RegisterDto"));
+        assert!(rust.contains("Invalid email format"));
+        assert!(rust.contains("Must be at least 8 characters"));
+        assert!(rust.contains("Value must be between 18 and 120"));
+        assert!(rust.contains("impl Validatable for UpdateDto"));
+        assert!(rust.contains("Field must not be empty"));
+        assert!(rust.contains("Title is reserved"));
+        assert!(rust.contains(".route(\"/{id}\", patch(update_item).delete(delete_item))"));
+    }
+
+    #[test]
+    fn converts_dot_static_access_to_double_colon() {
+        let src = r#"
+fn demo(user_id: int) -> Result[StatusCode, ApiError] {
+    let m = Mediator.new()
+    let q = Task.find().filter(TaskColumn.OwnerId.eq(user_id))
+    let d = Default.default()
+    if user_id < 0 {
+        return Err(ApiError.bad_request("invalid"))
+    }
+    return Ok(StatusCode.CREATED)
+}
+"#;
+        let rust = compile_to_rust(src).unwrap();
+        assert!(rust.contains("Mediator::new()"));
+        assert!(rust.contains("Task::find().filter(TaskColumn::OwnerId.eq(user_id))"));
+        assert!(rust.contains("Default::default()"));
+        assert!(rust.contains("ApiError::bad_request(\"invalid\")"));
+        assert!(rust.contains("StatusCode::CREATED"));
+    }
+
+    #[test]
+    fn emits_enum_match_list_literal_and_indexing() {
+        let src = r#"
+enum Priority {
+    Low,
+    Medium,
+    High,
+}
+
+fn label(p: Priority) -> str {
+    let levels = ["baja", "media", "alta"]
+    match p {
+        Priority.Low => return levels[0]
+        Priority.Medium => return levels[1]
+        Priority.High => {
+            return levels[2]
+        }
+    }
+}
+"#;
+        let rust = compile_to_rust(src).unwrap();
+        assert!(rust.contains("pub enum Priority"));
+        assert!(rust.contains("let levels = vec![\"baja\", \"media\", \"alta\"];"));
+        assert!(rust.contains("match p"));
+        assert!(rust.contains("Priority::Low => return levels[0],"));
+    }
+
+    #[test]
+    fn emits_flowrust_test_blocks_and_assertions() {
+        let src = r#"
+test "dto validation rejects short title" {
+    let title = "ok"
+    assert(title.len() < 3)
+    assert_eq(title, "ok")
+}
+"#;
+        let rust = compile_to_rust(src).unwrap();
+        assert!(rust.contains("#[cfg(test)]"));
+        assert!(rust.contains("mod flowrust_tests"));
+        assert!(rust.contains("async fn test_dto_validation_rejects_short_title()"));
+        assert!(rust.contains("assert!(title.len() < 3);"));
+        assert!(rust.contains("assert_eq!(title, \"ok\");"));
+    }
+
+    #[test]
+    fn emits_fluent_validator_for_dto() {
+        let src = r#"
+struct RegisterDto {
+    email: str
+    password: str
+    strict: bool
+}
+
+validator RegisterValidator for RegisterDto {
+    rule_for(email)
+        .not_empty()
+        .email()
+        .with_message("Correo inválido")
+
+    when(self.strict) {
+        rule_for(password).min_len(12)
+    }
+}
+"#;
+        let rust = compile_to_rust(src).unwrap();
+        assert!(rust.contains("pub struct RegisterValidator;"));
+        assert!(rust.contains("impl Validatable for RegisterDto"));
+        assert!(rust.contains("let mut __validator = FluentValidator::new();"));
+        assert!(rust.contains("__validator.rule_for(\"email\", &self.email).not_empty().email().with_message(\"Correo inválido\");"));
+        assert!(rust.contains("if self.strict {"));
+        assert!(rust.contains("__validator.rule_for(\"password\", &self.password).min_len(12);"));
+    }
+}

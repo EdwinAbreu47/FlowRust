@@ -1,0 +1,187 @@
+mod server;
+
+use std::io::{self, BufRead, BufReader, Write};
+
+use serde_json::{Value, json};
+use server::{
+    LspState, compute_completions, compute_diagnostics, compute_formatting_edits, compute_hover,
+};
+
+fn main() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut writer = stdout.lock();
+    let mut state = LspState::default();
+
+    while let Ok(Some(msg)) = read_lsp_message(&mut reader) {
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let id = msg.get("id").cloned();
+
+        match method {
+            "initialize" => {
+                if let Some(req_id) = id {
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "capabilities": {
+                                "textDocumentSync": 1,
+                                "completionProvider": { "triggerCharacters": ["@", "."] },
+                                "hoverProvider": true,
+                                "documentFormattingProvider": true
+                            },
+                            "serverInfo": {
+                                "name": "flowrust-lsp",
+                                "version": "0.1.0"
+                            }
+                        }
+                    });
+                    let _ = write_lsp_message(&mut writer, &resp);
+                }
+            }
+            "shutdown" => {
+                if let Some(req_id) = id {
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": Value::Null }),
+                    );
+                }
+            }
+            "exit" => break,
+            "textDocument/didOpen" => {
+                if let Some(params) = msg.get("params")
+                    && let Some(doc) = params.get("textDocument")
+                    && let (Some(uri), Some(text)) = (
+                        doc.get("uri").and_then(Value::as_str),
+                        doc.get("text").and_then(Value::as_str),
+                    )
+                {
+                    state.documents.insert(uri.to_string(), text.to_string());
+                    publish_diags(&mut writer, uri, text);
+                }
+            }
+            "textDocument/didChange" => {
+                if let Some(params) = msg.get("params")
+                    && let Some(uri) = params
+                        .get("textDocument")
+                        .and_then(|d| d.get("uri"))
+                        .and_then(Value::as_str)
+                    && let Some(text) = params
+                        .get("contentChanges")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.last())
+                        .and_then(|c| c.get("text"))
+                        .and_then(Value::as_str)
+                {
+                    state.documents.insert(uri.to_string(), text.to_string());
+                    publish_diags(&mut writer, uri, text);
+                }
+            }
+            "textDocument/completion" => {
+                if let Some(req_id) = id {
+                    let uri = msg
+                        .pointer("/params/textDocument/uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
+                    let items = compute_completions(text);
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": items }),
+                    );
+                }
+            }
+            "textDocument/hover" => {
+                if let Some(req_id) = id {
+                    let uri = msg
+                        .pointer("/params/textDocument/uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let line = msg
+                        .pointer("/params/position/line")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let ch = msg
+                        .pointer("/params/position/character")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
+                    let result = compute_hover(text, line, ch).unwrap_or(Value::Null);
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": result }),
+                    );
+                }
+            }
+            "textDocument/formatting" => {
+                if let Some(req_id) = id {
+                    let uri = msg
+                        .pointer("/params/textDocument/uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
+                    let edits = compute_formatting_edits(text);
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": edits }),
+                    );
+                }
+            }
+            _ => {
+                if let Some(req_id) = id {
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": Value::Null }),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn publish_diags<W: Write>(writer: &mut W, uri: &str, text: &str) {
+    let diags = compute_diagnostics(text);
+    let notif = json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics",
+        "params": {
+            "uri": uri,
+            "diagnostics": diags
+        }
+    });
+    let _ = write_lsp_message(writer, &notif);
+}
+
+fn read_lsp_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
+    let mut content_length: Option<usize> = None;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some(len_str) = trimmed.strip_prefix("Content-Length:") {
+            content_length = len_str.trim().parse::<usize>().ok();
+        }
+    }
+
+    let len = content_length.unwrap_or(0);
+    if len == 0 {
+        return Ok(None);
+    }
+    let mut buf = vec![0u8; len];
+    reader.read_exact(&mut buf)?;
+    let val = serde_json::from_slice(&buf).ok();
+    Ok(val)
+}
+
+fn write_lsp_message<W: Write>(writer: &mut W, msg: &Value) -> io::Result<()> {
+    let body = serde_json::to_string(msg)?;
+    write!(writer, "Content-Length: {}\r\n\r\n{}", body.len(), body)?;
+    writer.flush()
+}
