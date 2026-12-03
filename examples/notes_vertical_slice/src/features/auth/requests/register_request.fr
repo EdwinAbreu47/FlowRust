@@ -1,0 +1,18 @@
+struct RegisterDto {
+    @email
+    email: str
+    @min_len(8)
+    password: str
+}
+
+validator RegisterValidator for RegisterDto {
+    rule_for(email)
+        .not_empty()
+        .email()
+        .with_message("Debe ingresar un correo electrónico válido")
+
+    rule_for(password)
+        .not_empty()
+        .min_len(8)
+        .with_message("La contraseña debe tener al menos 8 caracteres")
+}

@@ -1,0 +1,28 @@
+import "entities/models.fr"
+import "features/auth/responses/auth_response.fr"
+import "features/auth/requests/register_request.fr"
+import "features/auth/requests/login_request.fr"
+import "features/auth/register.fr"
+import "features/auth/login.fr"
+import "features/notes/responses/note_response.fr"
+import "shared/note_mapper.fr"
+import "features/notes/requests/create_note_request.fr"
+import "features/notes/requests/update_note_request.fr"
+import "features/notes/create_note.fr"
+import "features/notes/list_notes.fr"
+import "features/notes/update_note.fr"
+import "features/notes/delete_note.fr"
+
+test "notes vertical slice dtos validate email and min length" {
+    let bad_reg = RegisterDto { email: "invalid".to_string(), password: "123".to_string() }
+    assert(bad_reg.validate().is_err())
+
+    let bad_note = CreateNoteDto { title: "ok".to_string(), content: "body".to_string() }
+    assert(bad_note.validate().is_err())
+
+    let ok_note = CreateNoteDto { title: "Mi Nota".to_string(), content: "Contenido valido".to_string() }
+    assert(ok_note.validate().is_ok())
+
+    let bad_archived = UpdateNoteDto { title: "Nota".to_string(), content: "corta".to_string(), archived: true }
+    assert(bad_archived.validate().is_err())
+}

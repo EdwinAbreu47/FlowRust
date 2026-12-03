@@ -1,0 +1,30 @@
+@group("/api/v1/notes")
+mod update_note_route {
+    @patch("/{id}")
+    @require_role("member")
+    async fn update_note(
+        auth: AuthUser,
+        State(ref state): State[AppState],
+        Path(id): Path[int],
+        ValidatedJson(dto): ValidatedJson[UpdateNoteDto]
+    ) -> Result[Json[NoteResponseDto], ApiError] {
+        let owner_id = auth.user_id()?
+        let existing = Note.find_by_id(id).one(state.db.as_ref()).await?
+        if existing.is_none() {
+            return Err(ApiError.not_found("Note not found"))
+        }
+        let note = existing.unwrap()
+        if note.owner_id != owner_id {
+            return Err(ApiError.forbidden("You do not own this note"))
+        }
+        let active = NoteActiveModel {
+            id: Set(note.id),
+            title: Set(dto.title),
+            content: Set(dto.content),
+            archived: Set(dto.archived),
+            owner_id: Set(note.owner_id),
+        }
+        let updated = active.update(state.db.as_ref()).await?
+        return Ok(Json(to_note_response(updated)))
+    }
+}

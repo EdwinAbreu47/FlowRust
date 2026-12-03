@@ -1,0 +1,26 @@
+struct UpdateNoteDto {
+    @min_len(3)
+    @max_len(120)
+    title: str
+    @not_empty
+    content: str
+    archived: bool
+}
+
+validator UpdateNoteValidator for UpdateNoteDto {
+    rule_for(title)
+        .not_empty()
+        .min_len(3)
+        .max_len(120)
+        .with_message("El título debe tener entre 3 y 120 caracteres")
+
+    rule_for(content)
+        .not_empty()
+        .with_message("El contenido de la nota no puede estar vacío")
+
+    when(self.archived) {
+        rule_for(content)
+            .min_len(10)
+            .with_message("Las notas archivadas requieren al menos 10 caracteres de detalle")
+    }
+}

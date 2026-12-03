@@ -1,0 +1,33 @@
+# Rust / Cargo
+target/
+**/target/
+**/*.rs.bk
+**/*.pdb
+
+# FlowRust generado al compilar/ejecutar proyectos .fr
+.flowrust/
+**/.flowrust/
+
+# Bases de datos locales SQLite
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Variables de entorno y secretos (mantener .env.example)
+.env
+**/.env
+!.env.example
+!**/.env.example
+
+# Extensión VS Code (binarios compilados o paquetes)
+editors/vscode/bin/
+editors/vscode/*.vsix
+node_modules/
+
+# Logs, sistema operativo y temporales
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

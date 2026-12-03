@@ -1,0 +1,7 @@
+struct NoteResponseDto {
+    id: int
+    title: str
+    content: str
+    archived: bool
+    owner_id: int
+}

@@ -1,0 +1,38 @@
+struct ListNotesQuery {
+    owner_id: int
+    page: PageQuery
+}
+
+impl Query for ListNotesQuery {
+    type Response = Page[NoteResponseDto]
+}
+
+struct ListNotesHandler {
+    db: Arc[DatabaseConnection]
+}
+
+impl QueryHandler[ListNotesQuery] for ListNotesHandler {
+    async fn handle(ref self, q: ListNotesQuery) -> Result[Page[NoteResponseDto], ApiError] {
+        let select = Note.find().filter(NoteColumn.OwnerId.eq(q.owner_id))
+        let page = paginate_select(select, self.db.as_ref(), ref q.page).await?
+        let mapped = page.items.into_iter().map(|n| to_note_response(n)).collect()
+        return Ok(Page.new(mapped, page.total, page.page, page.per_page))
+    }
+}
+
+@group("/api/v1/notes")
+mod list_notes_route {
+    @get("/")
+    @require_role("member")
+    async fn list_notes(
+        auth: AuthUser,
+        State(ref state): State[AppState],
+        Query(page_q): Query[PageQuery]
+    ) -> Result[Json[Page[NoteResponseDto]], ApiError] {
+        let res = state.mediator.query(ListNotesQuery {
+            owner_id: auth.user_id()?,
+            page: page_q,
+        }).await?
+        return Ok(Json(res))
+    }
+}

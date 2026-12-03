@@ -1,0 +1,17 @@
+struct LoginDto {
+    @email
+    email: str
+    @not_empty
+    password: str
+}
+
+validator LoginValidator for LoginDto {
+    rule_for(email)
+        .not_empty()
+        .email()
+        .with_message("Debe ingresar un correo electrónico válido")
+
+    rule_for(password)
+        .not_empty()
+        .with_message("La contraseña es requerida")
+}

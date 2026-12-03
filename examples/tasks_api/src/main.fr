@@ -1,0 +1,234 @@
+# Ejemplo completo de API en FlowRust: Gestión de Tareas
+# Demuestra: entity (SeaORM), DTOs + validar(), Mediator (Command/Handler),
+# rutas @group/@post/@get, AuthUser (JWT) y @require_role.
+
+@table("users")
+entity User {
+    @primary_key
+    id: int
+    @unique
+    email: str
+    password_hash: str
+    @has_many(entity = "Task")
+    tasks: list[Task]
+}
+
+@table("tasks")
+entity Task {
+    @primary_key
+    id: int
+    title: str
+    completed: bool
+    owner_id: int
+    @belongs_to(entity = "User", from = "owner_id", to = "id")
+    owner: Option[User]
+}
+
+struct CreateTaskDto {
+    @min_len(3)
+    @max_len(120)
+    title: str
+}
+
+impl CreateTaskDto {
+    fn validate(ref self) -> Result[(), ApiError] {
+        if self.title.trim() == "reserved" {
+            return Err(ApiError.validation("title", "Title cannot be 'reserved'"))
+        }
+        return Ok(())
+    }
+}
+
+struct TaskResponseDto {
+    id: int
+    title: str
+    completed: bool
+    owner_id: int
+}
+
+struct CreateTaskCmd {
+    title: str
+    owner_id: int
+}
+
+impl Command for CreateTaskCmd {
+    type Response = TaskResponseDto
+}
+
+struct CreateTaskHandler {
+    db: Arc[DatabaseConnection]
+}
+
+impl CommandHandler[CreateTaskCmd] for CreateTaskHandler {
+    async fn handle(ref self, cmd: CreateTaskCmd) -> Result[TaskResponseDto, ApiError] {
+        let active = TaskActiveModel {
+            title: Set(cmd.title),
+            completed: Set(false),
+            owner_id: Set(cmd.owner_id),
+            ..Default.default()
+        }
+        let saved = active.insert(self.db.as_ref()).await?
+        return Ok(TaskResponseDto {
+            id: saved.id,
+            title: saved.title,
+            completed: saved.completed,
+            owner_id: saved.owner_id,
+        })
+    }
+}
+
+struct ListTasksQuery {
+    owner_id: int
+}
+
+impl Query for ListTasksQuery {
+    type Response = list[TaskResponseDto]
+}
+
+struct ListTasksHandler {
+    db: Arc[DatabaseConnection]
+}
+
+impl QueryHandler[ListTasksQuery] for ListTasksHandler {
+    async fn handle(ref self, query: ListTasksQuery) -> Result[list[TaskResponseDto], ApiError] {
+        let rows = Task.find()
+        .filter(TaskColumn.OwnerId.eq(query.owner_id))
+        .all(self.db.as_ref())
+        .await?
+
+        let items = rows.into_iter().map(|t| TaskResponseDto {
+            id: t.id,
+            title: t.title,
+            completed: t.completed,
+            owner_id: t.owner_id,
+        }).collect()
+
+        return Ok(items)
+    }
+}
+
+struct RegisterDto {
+    @email
+    email: str
+    @min_len(8)
+    password: str
+}
+
+struct LoginDto {
+    @email
+    email: str
+    @not_empty
+    password: str
+}
+
+struct AuthResponseDto {
+    access_token: str
+    token_type: str
+}
+
+@group("/api/v1/auth")
+mod auth_routes {
+    @post("/register")
+    async fn register(
+    State(ref state): State[AppState],
+    ValidatedJson(dto): ValidatedJson[RegisterDto]
+    ) -> Result[(StatusCode, Json[AuthResponseDto]), ApiError] {
+        let hashed = hash_password(ref dto.password)?
+        let user = UserActiveModel {
+            email: Set(dto.email),
+            password_hash: Set(hashed),
+            ..Default.default()
+        }
+        let saved = user.insert(state.db.as_ref()).await?
+        let token = issue_token(ref state.jwt, saved.id.to_string(), vec_member_roles())?
+        return Ok((StatusCode.CREATED, Json(AuthResponseDto {
+            access_token: token,
+            token_type: "Bearer".to_string(),
+        })))
+    }
+
+    @post("/login")
+    async fn login(
+    State(ref state): State[AppState],
+    ValidatedJson(dto): ValidatedJson[LoginDto]
+    ) -> Result[Json[AuthResponseDto], ApiError] {
+        let found = User.find()
+        .filter(UserColumn.Email.eq(dto.email))
+        .one(state.db.as_ref())
+        .await?
+
+        if found.is_none() {
+            return Err(ApiError.unauthorized("Invalid credentials"))
+        }
+        let user = found.unwrap()
+        let ok = verify_password(ref dto.password, ref user.password_hash)?
+        if not ok {
+            return Err(ApiError.unauthorized("Invalid credentials"))
+        }
+
+        let token = issue_token(ref state.jwt, user.id.to_string(), vec_member_roles())?
+        return Ok(Json(AuthResponseDto {
+            access_token: token,
+            token_type: "Bearer".to_string(),
+        }))
+    }
+}
+
+fn vec_member_roles() -> list[str] {
+    let mut roles: list[str] = Vec.new()
+    roles.push("member".to_string())
+    return roles
+}
+
+@group("/api/v1/tasks")
+mod tasks_routes {
+    @get("/")
+    @require_role("member")
+    async fn list_my_tasks(
+    auth: AuthUser,
+    State(ref state): State[AppState]
+    ) -> Result[Json[list[TaskResponseDto]], ApiError] {
+        let items = state.mediator.query(ListTasksQuery {
+            owner_id: auth.user_id()?,
+        }).await?
+        return Ok(Json(items))
+    }
+
+    @post("/")
+    @require_role("member")
+    async fn create_task(
+    auth: AuthUser,
+    State(ref state): State[AppState],
+    ValidatedJson(dto): ValidatedJson[CreateTaskDto]
+    ) -> Result[(StatusCode, Json[TaskResponseDto]), ApiError] {
+        let cmd = CreateTaskCmd {
+            title: dto.title,
+            owner_id: auth.user_id()?,
+        }
+        let created = state.mediator.send(cmd).await?
+        return Ok((StatusCode.CREATED, Json(created)))
+    }
+
+    @delete("/{id}")
+    @require_role("admin", "member")
+    async fn delete_task(
+    auth: AuthUser,
+    State(ref state): State[AppState],
+    Path(id): Path[int]
+    ) -> Result[StatusCode, ApiError] {
+        let _owner_id = auth.user_id()?
+        Task.delete_by_id(id).exec(state.db.as_ref()).await?
+        return Ok(StatusCode.NO_CONTENT)
+    }
+}
+
+test "create task dto rejects short and reserved titles" {
+    let invalid_short = CreateTaskDto { title: "ab".to_string() }
+    assert(invalid_short.validate().is_err())
+
+    let invalid_reserved = CreateTaskDto { title: "reserved".to_string() }
+    assert(invalid_reserved.validate().is_err())
+
+    let valid = CreateTaskDto { title: "Deploy FlowRust".to_string() }
+    assert(valid.validate().is_ok())
+}

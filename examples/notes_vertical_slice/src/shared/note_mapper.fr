@@ -1,0 +1,9 @@
+fn to_note_response(n: NoteModel) -> NoteResponseDto {
+    return NoteResponseDto {
+        id: n.id,
+        title: n.title,
+        content: n.content,
+        archived: n.archived,
+        owner_id: n.owner_id,
+    }
+}

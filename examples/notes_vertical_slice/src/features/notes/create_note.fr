@@ -1,0 +1,46 @@
+struct CreateNoteCmd {
+    title: str
+    content: str
+    owner_id: int
+}
+
+impl Command for CreateNoteCmd {
+    type Response = NoteResponseDto
+}
+
+struct CreateNoteHandler {
+    db: Arc[DatabaseConnection]
+}
+
+impl CommandHandler[CreateNoteCmd] for CreateNoteHandler {
+    async fn handle(ref self, cmd: CreateNoteCmd) -> Result[NoteResponseDto, ApiError] {
+        let model = NoteActiveModel {
+            title: Set(cmd.title),
+            content: Set(cmd.content),
+            archived: Set(false),
+            owner_id: Set(cmd.owner_id),
+            ..Default.default()
+        }
+        let saved = model.insert(self.db.as_ref()).await?
+        return Ok(to_note_response(saved))
+    }
+}
+
+@group("/api/v1/notes")
+mod create_note_route {
+    @post("/")
+    @require_role("member")
+    async fn create_note(
+        auth: AuthUser,
+        State(ref state): State[AppState],
+        ValidatedJson(dto): ValidatedJson[CreateNoteDto]
+    ) -> Result[(StatusCode, Json[NoteResponseDto]), ApiError] {
+        let cmd = CreateNoteCmd {
+            title: dto.title,
+            content: dto.content,
+            owner_id: auth.user_id()?,
+        }
+        let created = state.mediator.send(cmd).await?
+        return Ok((StatusCode.CREATED, Json(created)))
+    }
+}
