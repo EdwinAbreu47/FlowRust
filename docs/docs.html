@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Documentación Oficial — FlowRust</title>
+  <title>Documentación Oficial — FlowRust v1.0</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="alternate" type="text/plain" title="LLMs Documentation (llms.txt)" href="llms.txt" />
   <link rel="alternate" type="text/plain" title="LLMs Full Documentation (llms-full.txt)" href="llms-full.txt" />
@@ -11,11 +11,15 @@
 <body>
   <header class="nav">
     <div class="container nav-inner">
-      <a href="index.html" class="brand">
-        <img src="assets/logo.png" alt="FlowRust" class="brand-logo" />
-        <span class="brand-badge">Docs</span>
-      </a>
-      <nav class="nav-links">
+      <div class="nav-left">
+        <button id="sidebar-toggle" class="icon-btn tablet-only" type="button" aria-label="Abrir índice de especificaciones" aria-expanded="false">☰ Specs</button>
+        <a href="index.html" class="brand">
+          <img src="assets/logo.png" alt="FlowRust" class="brand-logo" />
+          <span class="brand-badge">Docs v1.0</span>
+        </a>
+      </div>
+      <button id="nav-toggle" class="icon-btn mobile-only" type="button" aria-label="Abrir menú" aria-expanded="false">☰</button>
+      <nav id="nav-links" class="nav-links">
         <a href="index.html">Inicio</a>
         <a href="docs.html" class="active">Documentación</a>
         <a href="llms.txt">llms.txt</a>
@@ -24,16 +28,31 @@
     </div>
   </header>
 
+  <div id="docs-backdrop" class="docs-backdrop" aria-hidden="true"></div>
+
   <main class="container docs-layout">
-    <aside id="docs-nav" class="sidebar"></aside>
-    <article id="docs-view" class="doc-content">
-      <p>Cargando especificaciones...</p>
-    </article>
+    <aside id="docs-sidebar" class="sidebar" aria-label="Índice de especificaciones">
+      <div class="sidebar-head">
+        <div class="sidebar-title-row">
+          <h4>Especificaciones</h4>
+          <span id="docs-count" class="count-pill">0</span>
+        </div>
+        <input id="docs-search" class="sidebar-search" type="search" placeholder="Filtrar specs (ej. jwt, redis, orm)..." aria-label="Filtrar especificaciones" />
+      </div>
+      <div id="docs-nav" class="sidebar-list"></div>
+    </aside>
+
+    <section class="doc-main">
+      <article id="docs-view" class="doc-content">
+        <p>Cargando especificaciones...</p>
+      </article>
+      <nav id="docs-pager" class="doc-pager" aria-label="Navegación entre especificaciones"></nav>
+    </section>
   </main>
 
   <footer class="footer">
     <div class="container">
-      FlowRust — Sincronizado con <code>specs/*.md</code> mediante <code>flowrust docs</code>.
+      FlowRust v1.0 — Sincronizado con <code>specs/*.md</code> mediante <code>flowrust docs</code>.
     </div>
   </footer>
 

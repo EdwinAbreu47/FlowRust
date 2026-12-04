@@ -25,11 +25,11 @@ Para cargas de producción, FlowRust provee:
 ```flowrust
 @get("/")
 async fn list_tasks_paged(
-    State(ref state): State[AppState],
-    Query(q): Query[PageQuery]
-) -> Result[Json[Page[TaskModel]], ApiError] {
-    let page = paginate_select(Task.find(), state.db.as_ref(), ref q).await?
-    return Ok(Json(page))
+    state: AppState,
+    q: Query[PageQuery]
+): ApiResult[Page[TaskModel]] {
+    let page = paginate_select(Task.find(), state.db, ref q).await?
+    return ok(page)
 }
 ```
 

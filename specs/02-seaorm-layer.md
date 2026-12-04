@@ -20,31 +20,30 @@ FlowRust integra **SeaORM** como capa de persistencia asíncrona. En lugar de es
 @table("tasks")
 entity Task {
     @primary_key
-    id: int
+    id: long
 
     @unique
-    slug: str
+    slug: string
 
-    title: str
+    title: string
     completed: bool
-    owner_id: int
+    owner_id: long
 
     @belongs_to(entity = "User", from = "owner_id", to = "id")
     owner: Option[User]
 }
 
-async fn create_task(ref db: DatabaseConnection, title: str, owner_id: int) -> Result[Task, ApiError] {
+async fn create_task(db: Arc[DatabaseConnection], title: string, owner_id: long): Result[TaskModel, ApiError] {
     let model = TaskActiveModel {
-        title: Set(title),
-        completed: Set(false),
-        owner_id: Set(owner_id),
-        ..Default.default()
+        title: title,
+        completed: false,
+        owner_id: owner_id,
     }
     let saved = model.insert(db).await?
     return Ok(saved)
 }
 
-async fn list_pending_tasks(ref db: DatabaseConnection, owner_id: int) -> Result[list[Task], ApiError] {
+async fn list_pending_tasks(db: Arc[DatabaseConnection], owner_id: long): Result[List[TaskModel], ApiError] {
     let tasks = Task.find()
         .filter(TaskColumn.OwnerId.eq(owner_id))
         .filter(TaskColumn.Completed.eq(false))

@@ -25,15 +25,15 @@ La seguridad en FlowRust es de primera clase y se apoya en crates auditados de R
 @require_role("member")
 async fn create_task(
     auth: AuthUser,
-    State(ref state): State[AppState],
-    ValidatedJson(dto): ValidatedJson[CreateTaskDto]
-) -> Result[(StatusCode, Json[TaskResponseDto]), ApiError] {
+    state: AppState,
+    dto: Validated[CreateTaskDto]
+): ApiCreated[TaskResponseDto] {
     let cmd = CreateTaskCmd {
         title: dto.title,
         owner_id: auth.user_id()?,
     }
-    let created = state.mediator.send(cmd).await?
-    return Ok((StatusCode::CREATED, Json(created)))
+    let res = state.mediator.send(cmd).await?
+    return created(res)
 }
 ```
 

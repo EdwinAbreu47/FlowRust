@@ -22,10 +22,10 @@ FlowRust integra observabilidad y pruebas nativas sin configuración adicional:
 
 ```flowrust
 test "create task dto rejects short titles" {
-    let invalid = CreateTaskDto { title: "ab".to_string() }
+    let invalid = CreateTaskDto { title: "ab" }
     assert(invalid.validate().is_err())
 
-    let valid = CreateTaskDto { title: "Deploy FlowRust".to_string() }
+    let valid = CreateTaskDto { title: "Deploy FlowRust" }
     assert(valid.validate().is_ok())
 }
 ```

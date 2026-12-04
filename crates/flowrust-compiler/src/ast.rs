@@ -23,6 +23,7 @@ pub enum AttrArg {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Import(String),
+    Use(String),
     Entity(EntityDecl),
     Struct(StructDecl),
     Enum(EnumDecl),

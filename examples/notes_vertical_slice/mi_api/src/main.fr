@@ -1,0 +1,15 @@
+import "entities/models.fr"
+import "features/auth/responses/auth_response.fr"
+import "features/auth/requests/register_request.fr"
+import "features/auth/requests/login_request.fr"
+import "features/auth/register.fr"
+import "features/auth/login.fr"
+import "features/items/responses/item_response.fr"
+import "shared/item_mapper.fr"
+import "features/items/requests/create_item_request.fr"
+import "features/items/create_item.fr"
+
+test "create item dto validates min length" {
+    let bad = CreateItemDto { title: "ab".to_string() }
+    assert(bad.validate().is_err())
+}

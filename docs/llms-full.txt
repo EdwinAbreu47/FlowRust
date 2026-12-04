@@ -13,10 +13,10 @@
 - `lexer.rs`: Tokeniza palabras clave (`entity`, `struct`, `enum`, `interface`, `impl`, `mod`, `validator`, `fn`, `async`, `match`, `test`), `f"..."`, atributos `@...` y supresión de saltos de línea dentro de `()` / `[]`.
 - `ast.rs`: Define `Program`, `Item` (`Entity`, `Struct`, `Enum`, `Interface`, `Impl`, `Mod`, `Validator`, `Function`, `Test`), expresiones y sentencias.
 - `parser.rs`: Parser descendente recursivo + Pratt parser para expresiones, encadenamiento multilínea y bloques `validator ... for ...` (`rule_for`, `when`, `unless`).
-- `loader.rs`: Resuelve recursivamente `import "ruta.fr"` relativos con detección de ciclos.
-- `typecheck.rs`: Validación semántica previa a `rustc` (tipos duplicados, relaciones `@has_many`/`@belongs_to`, colisiones de rutas HTTP, `@require_role` sin `AuthUser`, y validación de tipo/campos en `validator`).
+- `loader.rs`: Resuelve recursivamente `import "ruta.fr"` relativos con detección de ciclos, `LoadedProject` y `load_project_with_overrides` (buffers en memoria).
+- `typecheck.rs`: Validación semántica previa a `rustc` (tipos duplicados, relaciones `@has_many`/`@belongs_to`, colisiones de rutas HTTP, `@require_role` sin `AuthUser`, `validator`, y chequeo profundo de `let`, `return`, campos, aridad, `if`/`not` y `match` exhaustivo).
 - `formatter.rs`: `format_source` y `organize_and_format_source` (ordena y deduplica `import`s y formatea bloques a 4 espacios).
-- `codegen.rs`: Transpila AST a Rust idiomático (`SeaORM` Entities/Relations, `impl Validatable` declarativo o `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`). Convierte `.` sobre tipos estáticos a `::` en Rust.
+- `codegen.rs`: Transpila AST a Rust idiomático (`SeaORM`, `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`), con `CodegenConfig` (inyección de `jobs`/`realtime`), coerción automática de literales `str`, auto-`.as_ref()` en `self.db`/`state.db` y `*ActiveModel` ergonómico.
 - `openapi.rs`: Genera especificación `OpenAPI 3.1` desde el AST (`paths`, `components.schemas`, `bearerAuth`).
 - `source_map.rs`: Mapea líneas Rust generadas a líneas originales `.fr` para traducir errores de `rustc --message-format=json`.
 
@@ -26,11 +26,11 @@
 - `fluent_validation.rs`: `FluentValidator`, `ValidationResult`, `FluentField` y `RuleBuilder` con reglas encadenables (`.not_empty()`, `.min_len()`, `.max_len()`, `.email()`, `.inclusive_between()`, `.must()`, `.when()`, `.unless()`, `.with_message()`).
 - `mediator.rs`: `Command`, `Query`, `CommandHandler`, `QueryHandler` y `Mediator` (`send` / `query`).
 - `security.rs`: `JwtConfig`, `Claims`, `issue_token`, `verify_token`, extractor `AuthUser`, `require_role`, `require_any_role`, `hash_password` y `verify_password` (Argon2id).
-- `config.rs`: `AppConfig::from_env()` / `from_env_or_dev()` con carga automática de `.env` (actual y directorios padre).
+- `config.rs`: `AppConfig::from_env()` / `from_env_or_dev()` con carga automática de `.env`, incluyendo `REDIS_URL` y `REALTIME_CHANNEL`.
 - `middleware.rs`: `RateLimiter`, `rate_limit_middleware` (`429`), `build_cors_layer`.
 - `db.rs` & `pagination.rs`: `run_in_tx` (transacciones con rollback automático), `Migrator` (`_flowrust_migrations`), `PageQuery`, `Page<T>`, `paginate_select`.
 - `observability.rs` & `openapi.rs`: `request_logging_middleware`, `health_router` (`/health/live`, `/health/ready`) y `openapi_router` (`/openapi.json`, `/docs` con Scalar UI, `/swagger` con Swagger UI).
-- `jobs.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`.
+- `jobs.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `DatabaseJobStore` (`_flowrust_jobs` con reintentos), `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`, `RealtimeBackend` y `RedisRealtimeBackend` (`--features redis-pubsub` + `start_listener()`).
 
 ### 3. `crates/flowrust-cli` (CLI `flowrust`)
 - `new <nombre> [--template basic|vertical-slice]`: Crea proyecto base o Vertical Slice (`shared/`, `requests/`, `responses/`, FluentValidation, `.env`, JWT, Scalar).
@@ -44,8 +44,8 @@
 - `docs`: Sincroniza `specs/*.md` hacia `docs/specs-data.js`, `docs/llms.txt` y `docs/llms-full.txt`.
 
 ### 4. `crates/flowrust-lsp` y `editors/vscode/`
-- Servidor LSP sobre `stdio` (JSON-RPC 2.0) con diagnósticos en vivo, autocompletado, hover y formateo (`textDocument/formatting`).
-- Extensión VS Code con icono `.fr`, gramática TextMate y soporte para `flowrust.formatAndOrganize`.
+- Servidor LSP sobre `stdio` (JSON-RPC 2.0) con soporte multi-archivo (`flowrust.toml` + `import`s), diagnósticos en vivo, autocompletado, hover, formateo (`textDocument/formatting`), *Go-to-Definition* (`F12`) y *Rename* (`F2`).
+- Extensión VS Code sin dependencias `npm` en runtime (`.vscodeignore` para `.vsix`), icono `.fr`, gramática TextMate y proveedores LSP completos.
 
 ## Especificaciones Oficiales (`specs/*.md`)
 - **FlowRust — Roadmap de Implementación por Fases** (`specs/00-roadmap.md`)
@@ -63,14 +63,24 @@
 - **12 — Language Server (`flowrust-lsp`) y Extensión VS Code** (`specs/12-lsp-and-vscode.md`)
 - **13 — Subida de Archivos (`uploads`), Salas en Tiempo Real (`ws`) y Contenedores Live** (`specs/13-uploads-websockets-and-containers.md`)
 - **Especificación 14: FluentValidation Nativo (`validator` + `ValidationResult`)** (`specs/14-fluent-validation.md`)
+- **15 — LSP Multi-archivo, Go-to-Definition y Rename** (`specs/15-lsp-multifile-and-navigation.md`)
+- **16 — Typechecker Semántico Profundo** (`specs/16-deep-typechecker.md`)
+- **17 — Ergonomía del Lenguaje `.fr`** (`specs/17-language-ergonomics.md`)
+- **18 — Primitivas Cloud Persistentes y Distribuidas (`v0.5`)** (`specs/18-distributed-cloud-primitives.md`)
+- **19 — Loop Suscriptor en `RedisRealtimeBackend` (`v0.6`)** (`specs/19-redis-pubsub-subscriber.md`)
+- **20 — Cableado Declarativo de `DatabaseJobStore` y `RedisRealtimeBackend` (`v0.6`)** (`specs/20-declarative-cloud-wiring.md`)
+- **21 — Suite E2E Automatizada en CI (`v0.6`)** (`specs/21-ci-e2e-suite.md`)
+- **22 — Empaquetado `.vsix` y Releases Binarios (`v1.0`)** (`specs/22-packaging-and-distribution.md`)
+- **23 — Interoperabilidad con Crates Externos (`[dependencies]` + `use`)** (`specs/23-external-crates-interop.md`)
+- **24 — Sintaxis Moderna, Tipos Estándar y Ergonomía de Endpoints (`v1.0`)** (`specs/24-modern-syntax-sugar.md`)
 
 ## Ejemplos Completos de Cada Tipo de Código en FlowRust
 
 ### 1. Sintaxis Base, Tipos, `f"..."`, `ref`/`mut` y Acceso Estático con `.`
 ```flowrust
-# Tipos principales: int (i64), float (f64), str (String), bool, list[T] (Vec<T>), map[K, V] (HashMap<K, V>)
-# Bloques { } sin ';' obligatorio; operadores lógicos: and, or, not; acceso estático con '.'
-fn saludar(nombre: str, mut intentos: int) -> Result[str, ApiError] {
+# Tipos estándar: long/int (i64), double/float (f64), string/str (String), bool, byte (u8), void (()), List[T] (Vec<T>), Dictionary[K, V] (HashMap<K, V>), DateTime, Guid
+# Bloques { } sin ';' obligatorio; retornos con ':' o '->'; operadores: and, or, not; acceso estático con '.'
+fn saludar(nombre: string, mut intentos: long): Result[string, ApiError] {
     let etiquetas = ["api", "rust"]
     let primera = etiquetas[0]
     if intentos < 1 or nombre.trim() == "" {
@@ -86,35 +96,34 @@ fn saludar(nombre: str, mut intentos: int) -> Result[str, ApiError] {
 @table("users")
 entity User {
     @primary_key
-    id: int
+    id: long
     @unique
-    email: str
-    password_hash: str
+    email: string
+    password_hash: string
     @has_many(entity = "Note")
-    notes: list[Note]
+    notes: List[Note]
 }
 
 @table("notes")
 entity Note {
     @primary_key
-    id: int
-    title: str
+    id: long
+    title: string
     @default(false)
     archived: bool
-    owner_id: int
+    owner_id: long
     @belongs_to(entity = "User", from = "owner_id", to = "id")
     owner: Option[User]
 }
 
-async fn crear_y_buscar(db: ref DatabaseConnection, uid: int, titulo: str) -> Result[NoteModel, ApiError] {
+async fn crear_y_buscar(db: Arc[DatabaseConnection], uid: long, titulo: string): Result[NoteModel, ApiError] {
     let nuevo = NoteActiveModel {
-        title: Set(titulo),
-        archived: Set(false),
-        owner_id: Set(uid),
-        ..Default.default()
+        title: titulo,
+        archived: false,
+        owner_id: uid,
     }
     let guardado = nuevo.insert(db).await?
-    let lista = Note.find().filter(NoteColumn.OwnerId.eq(uid)).all(db).await?
+    let _actual = Note.get_or_404(db, guardado.id).await?
     return Ok(guardado)
 }
 ```
@@ -123,16 +132,16 @@ async fn crear_y_buscar(db: ref DatabaseConnection, uid: int, titulo: str) -> Re
 ```flowrust
 struct ProfileDto {
     @email
-    email: str
+    email: string
     @min_len(3)
     @max_len(40)
-    username: str
+    username: string
     @range(18, 120)
-    age: int
+    age: long
 }
 
 impl ProfileDto {
-    fn validate(ref self) -> Result[(), ApiError] {
+    fn validate(ref self): Result[(), ApiError] {
         if self.username.trim() == "admin" {
             return Err(ApiError.validation("username", "Nombre reservado"))
         }
@@ -146,9 +155,9 @@ impl ProfileDto {
 struct UpdateNoteDto {
     @min_len(3)
     @max_len(120)
-    title: str
+    title: string
     @not_empty
-    content: str
+    content: string
     archived: bool
 }
 
@@ -174,14 +183,14 @@ validator UpdateNoteValidator for UpdateNoteDto {
 ### 5. Interfaces (`interface`) e Implementaciones (`impl`)
 ```flowrust
 interface ClockService {
-    async fn now_iso(ref self) -> str
+    async fn now_iso(ref self): string
 }
 
 struct SystemClock {}
 
 impl ClockService for SystemClock {
-    async fn now_iso(ref self) -> str {
-        return "2026-12-03T00:00:00Z".to_string()
+    async fn now_iso(ref self): string {
+        return "2026-12-03T00:00:00Z"
     }
 }
 ```
@@ -189,8 +198,8 @@ impl ClockService for SystemClock {
 ### 6. CQRS con Mediator (`Command`, `Query`, `CommandHandler`, `QueryHandler`)
 ```flowrust
 struct CreateNoteCmd {
-    title: str
-    owner_id: int
+    title: string
+    owner_id: long
 }
 
 impl Command for CreateNoteCmd {
@@ -202,15 +211,15 @@ struct CreateNoteHandler {
 }
 
 impl CommandHandler[CreateNoteCmd] for CreateNoteHandler {
-    async fn handle(ref self, cmd: CreateNoteCmd) -> Result[NoteResponseDto, ApiError] {
-        let model = NoteActiveModel { title: Set(cmd.title), archived: Set(false), owner_id: Set(cmd.owner_id), ..Default.default() }
-        let saved = model.insert(self.db.as_ref()).await?
+    async fn handle(ref self, cmd: CreateNoteCmd): Result[NoteResponseDto, ApiError] {
+        let model = NoteActiveModel { title: cmd.title, archived: false, owner_id: cmd.owner_id }
+        let saved = model.insert(self.db).await?
         return Ok(NoteResponseDto { id: saved.id, title: saved.title, archived: saved.archived, owner_id: saved.owner_id })
     }
 }
 
 struct ListNotesQuery {
-    owner_id: int
+    owner_id: long
     page: PageQuery
 }
 
@@ -227,29 +236,30 @@ mod notes_routes {
     @require_role("member")
     async fn create_note(
         auth: AuthUser,
-        State(ref state): State[AppState],
-        ValidatedJson(dto): ValidatedJson[CreateNoteDto]
-    ) -> Result[(StatusCode, Json[NoteResponseDto]), ApiError] {
+        state: AppState,
+        dto: Validated[CreateNoteDto]
+    ): ApiCreated[NoteResponseDto] {
         let res = state.mediator.send(CreateNoteCmd { title: dto.title, owner_id: auth.user_id()? }).await?
-        return Ok((StatusCode.CREATED, Json(res)))
+        return created(res)
     }
 
     @get("/")
     @require_role("member")
     async fn list_notes(
         auth: AuthUser,
-        State(ref state): State[AppState],
-        Query(page): Query[PageQuery]
-    ) -> Result[Json[Page[NoteResponseDto]], ApiError] {
+        state: AppState,
+        page: Query[PageQuery]
+    ): ApiResult[Page[NoteResponseDto]] {
         let res = state.mediator.query(ListNotesQuery { owner_id: auth.user_id()?, page: page }).await?
-        return Ok(Json(res))
+        return ok(res)
     }
 
     @delete("/{id}")
     @require_role("admin", "member")
-    async fn delete_note(auth: AuthUser, State(ref state): State[AppState], Path(id): Path[int]) -> Result[StatusCode, ApiError] {
-        Note.delete_by_id(id).exec(state.db.as_ref()).await?
-        return Ok(StatusCode.NO_CONTENT)
+    async fn delete_note(auth: AuthUser, state: AppState, id: Path[long]): Result[StatusCode, ApiError] {
+        let _note = Note.get_or_404(state.db, id).await?
+        Note.delete_by_id(id).exec(state.db).await?
+        return no_content()
     }
 }
 ```
@@ -259,22 +269,22 @@ mod notes_routes {
 @group("/api/v1/auth")
 mod auth_routes {
     @post("/register")
-    async fn register(State(ref state): State[AppState], ValidatedJson(dto): ValidatedJson[RegisterDto]) -> Result[(StatusCode, Json[AuthResponseDto]), ApiError] {
+    async fn register(state: AppState, dto: Validated[RegisterDto]): ApiCreated[AuthResponseDto] {
         let hashed = hash_password(ref dto.password)?
-        let saved = UserActiveModel { email: Set(dto.email), password_hash: Set(hashed), ..Default.default() }.insert(state.db.as_ref()).await?
+        let saved = UserActiveModel { email: dto.email, password_hash: hashed }.insert(state.db).await?
         let token = issue_token(ref state.jwt, saved.id.to_string(), ["member".to_string()])?
-        return Ok((StatusCode.CREATED, Json(AuthResponseDto { access_token: token, token_type: "Bearer".to_string() })))
+        return created(AuthResponseDto { access_token: token, token_type: "Bearer" })
     }
 
     @post("/login")
-    async fn login(State(ref state): State[AppState], ValidatedJson(dto): ValidatedJson[LoginDto]) -> Result[Json[AuthResponseDto], ApiError] {
-        let user = User.find().filter(UserColumn.Email.eq(dto.email)).one(state.db.as_ref()).await?.ok_or_else(|| ApiError.unauthorized("Invalid credentials"))?
-        let ok = verify_password(ref dto.password, ref user.password_hash)?
-        if not ok {
+    async fn login(state: AppState, dto: Validated[LoginDto]): ApiResult[AuthResponseDto] {
+        let user = User.find().filter(UserColumn.Email.eq(dto.email)).one(state.db).await?.ok_or_else(|| ApiError.unauthorized("Invalid credentials"))?
+        let is_valid = verify_password(ref dto.password, ref user.password_hash)?
+        if not is_valid {
             return Err(ApiError.unauthorized("Invalid credentials"))
         }
         let token = issue_token(ref state.jwt, user.id.to_string(), ["member".to_string()])?
-        return Ok(Json(AuthResponseDto { access_token: token, token_type: "Bearer".to_string() }))
+        return ok(AuthResponseDto { access_token: token, token_type: "Bearer" })
     }
 }
 ```
@@ -290,7 +300,7 @@ enum TaskPriority {
     High,
 }
 
-fn priority_label(p: TaskPriority) -> str {
+fn priority_label(p: TaskPriority): string {
     let labels = ["baja", "media", "alta"]
     match p {
         TaskPriority.Low => return labels[0]
@@ -302,14 +312,15 @@ fn priority_label(p: TaskPriority) -> str {
 
 ### 10. Paginación (`Page[T]`) y Transacciones (`run_in_tx`)
 ```flowrust
-async fn listar_paginado(db: ref DatabaseConnection, uid: int, q: PageQuery) -> Result[Page[NoteModel], ApiError] {
+async fn listar_paginado(db: Arc[DatabaseConnection], uid: long, q: PageQuery): Result[Page[NoteResponseDto], ApiError] {
     let select = Note.find().filter(NoteColumn.OwnerId.eq(uid))
-    return paginate_select(select, db, ref q).await
+    let page = paginate_select(select, db, ref q).await?
+    return Ok(page.map(|n| to_note_response(n)))
 }
 
-async fn crear_en_transaccion(db: ref DatabaseConnection, uid: int, titulo: str) -> Result[NoteModel, ApiError] {
+async fn crear_en_transaccion(db: ref DatabaseConnection, uid: long, titulo: string): Result[NoteModel, ApiError] {
     return run_in_tx(db, |tx| Box.pin(async move {
-        let n = NoteActiveModel { title: Set(titulo), archived: Set(false), owner_id: Set(uid), ..Default.default() }.insert(tx).await?
+        let n = NoteActiveModel { title: titulo, archived: false, owner_id: uid }.insert(tx).await?
         return Ok(n)
     })).await
 }
@@ -318,7 +329,7 @@ async fn crear_en_transaccion(db: ref DatabaseConnection, uid: int, titulo: str)
 ### 11. Testing Nativo (`test "..." { ... }`)
 ```flowrust
 test "el validador rechaza datos inválidos" {
-    let dto = RegisterDto { email: "mal".to_string(), password: "123".to_string() }
+    let dto = RegisterDto { email: "mal", password: "123" }
     assert(dto.validate().is_err())
     assert_eq(dto.email, "mal")
 }
@@ -354,6 +365,124 @@ src/
 - `GET /openapi.json`: Esquema **OpenAPI 3.1** generado desde el AST.
 - `GET /health/live` y `GET /health/ready` (con `db.ping()`).
 
+### 15. Ergonomía `.fr` (Coerción `str`, Auto-`.as_ref()` y `*ActiveModel` Simplificado)
+```flowrust
+struct CreateNoteDto {
+    title: str
+    content: str
+}
+
+fn saludo_por_defecto() -> str {
+    let etiqueta: str = "general"
+    return "Nota creada"
+}
+
+async fn guardar_nota_ergonomica(ref self, dto: CreateNoteDto, uid: int) -> Result[NoteModel, ApiError] {
+    # Sin Set(...), sin ..Default.default(), sin .as_ref() y sin .to_string()
+    let model = NoteActiveModel {
+        title: dto.title,
+        content: dto.content,
+        archived: false,
+        owner_id: uid,
+    }
+    let saved = model.insert(self.db).await?
+    return Ok(saved)
+}
+```
+
+### 16. Jobs Persistentes (`DatabaseJobStore`) y Tiempo Real Distribuido con Redis (`flowrust.toml` + `AppState`)
+```toml
+# flowrust.toml
+[project]
+name = "mi_api_cloud"
+version = "0.1.0"
+entry = "src/main.fr"
+database_driver = "postgres"
+jobs_backend = "database"
+realtime_backend = "redis"
+```
+
+```dotenv
+# .env
+DATABASE_URL=postgres://flowrust:flowrust_dev_password@localhost:5432/flowrust_test
+REDIS_URL=redis://127.0.0.1:6379
+REALTIME_CHANNEL=flowrust:realtime
+```
+
+```flowrust
+@group("/api/v1/events")
+mod events_routes {
+    @post("/notify")
+    async fn notify_and_enqueue(State(ref state): State[AppState]) -> Result[StatusCode, ApiError] {
+        let _job_id = state.jobs.enqueue("send_welcome_email", "{\"user\":1}", 3).await?
+        let msg = RealtimeMessage { room: "notes:1", sender: "api", payload: "updated" }
+        let _ = state.realtime.publish_async(msg).await?
+        return Ok(StatusCode.ACCEPTED)
+    }
+}
+```
+
+### 17. CI/CD, Contenedores y Distribución (`.github/workflows/`)
+```yaml
+# .github/workflows/ci.yml: cargo check --workspace, --features redis-pubsub, cargo test --workspace,
+# flowrust check/test sobre ejemplos y migraciones live en PostgreSQL 16 y MySQL 8.
+# .github/workflows/release.yml (tags v*): compila binarios Linux/Windows/macOS y empaqueta editors/vscode (.vsix).
+```
+
+### 18. Uso de Cualquier Crate de Rust (`flowrust.toml` `[dependencies]` + `use`)
+```toml
+# flowrust.toml
+[project]
+name = "mi_api"
+version = "0.1.0"
+entry = "src/main.fr"
+database_driver = "sqlite"
+
+[dependencies]
+reqwest = { version = "0.12", features = ["json"] }
+chrono = { version = "0.4", features = ["serde"] }
+```
+
+```flowrust
+use reqwest.Client
+use chrono.Utc
+
+async fn consultar_externo() -> Result[str, ApiError] {
+    let now = Utc.now().to_rfc3339()
+    let _client = Client.new()
+    return Ok(f"Listo en {now}")
+}
+```
+
+### 19. Sintaxis Moderna, Tipos Estándar y Extractores Cortos
+```flowrust
+# Retornos con ':' (alternativa a '->') y tipos estándar: string, long, double, decimal, byte, void, List[T], Dictionary[K, V], DateTime, Guid
+struct ProductDto {
+    id: Guid
+    name: string
+    price: double
+    tags: List[string]
+    attrs: Dictionary[string, string]
+    created_at: DateTime
+}
+
+@group("/api/v1/notes")
+mod modern_notes {
+    @get("/{id}")
+    async fn get_note(state: AppState, id: Path[long]): ApiResult[NoteResponseDto] {
+        let note = Note.get_or_404(state.db, id).await?
+        return ok(to_note_response(note))
+    }
+
+    @post("/")
+    async fn create_note(state: AppState, dto: Validated[CreateNoteDto]): ApiCreated[NoteResponseDto] {
+        let model = NoteActiveModel { title: dto.title, content: dto.content, archived: false, owner_id: 1 }
+        let saved = model.insert(state.db).await?
+        return created(to_note_response(saved))
+    }
+}
+```
+
 ================================================================================
 DOCUMENTACIÓN COMPLETA (SPECS)
 ================================================================================
@@ -379,7 +508,7 @@ Este documento centraliza el progreso técnico de **FlowRust**. Cada fase se mar
 
 ## Fase 1 — Lexer, Parser y AST (`flowrust-compiler`)
 - [x] Lexer con soporte para bloques `{ }`, saltos de línea significativos como separadores opcionales de sentencia (sin `;` obligatorio), comentarios `#` / `//`, strings e interpolación `f"..."`.
-- [x] Parser de tipos explícitos (`int`, `float`, `str`, `bool`, `list[T]`, `map[K, V]`, `Option[T]`, `Result[T, E]`, `Arc[T]`, `ref`, `mut`).
+- [x] Parser de tipos explícitos (`long`/`int`, `double`/`float`, `string`/`str`, `bool`, `byte`, `void`, `List[T]`/`list[T]`, `Dictionary[K, V]`/`map[K, V]`, `DateTime`, `Guid`, `Option[T]`, `Result[T, E]`, `Arc[T]`, `ref`, `mut`) y retornos con `:` o `->`.
 - [x] AST para `struct`, `entity`, `interface`, `fn`, `async fn`, `impl`, `mod` y atributos `@...`.
 - [x] Reporte de errores sintácticos con línea/columna clara y validación E2E contra `examples/tasks_api/src/main.fr` (`flowrust check`).
 
@@ -461,6 +590,60 @@ Este documento centraliza el progreso técnico de **FlowRust**. Cada fase se mar
 - [x] Soporte en `flowrust-lsp`, gramática VS Code y ejemplo Vertical Slice (`examples/notes_vertical_slice`).
 - [x] Especificación `specs/14-fluent-validation.md`.
 
+---
+
+## Fase 16 — LSP Multi-archivo, Go-to-Definition y Rename (`v0.4`)
+- [x] `LoadedProject` y `load_project_with_overrides` en `loader.rs` para resolver `import`s con buffers en memoria.
+- [x] Diagnósticos, autocompletado y hover multi-archivo en `flowrust-lsp` (`compute_diagnostics_for_uri`, `compute_completions_with_state`, `compute_hover_with_state`).
+- [x] `textDocument/definition` (`F12`) y `textDocument/rename` (`F2`) en `flowrust-lsp` y `editors/vscode/extension.js`.
+- [x] Especificación `specs/15-lsp-multifile-and-navigation.md`.
+
+## Fase 17 — Typechecker Semántico Profundo (`v0.4`)
+- [x] Tabla de símbolos (`TypeEnv`) y scopes léxicos en `crates/flowrust-compiler/src/typecheck.rs`.
+- [x] Validación temprana de tipos en `let`, `return`, acceso a campos `expr.campo`, aridad de llamadas, condiciones `if`/`not` y exhaustividad de `match` sobre `enum`.
+- [x] Especificación `specs/16-deep-typechecker.md`.
+
+## Fase 18 — Ergonomía del Lenguaje `.fr` (`v0.4`)
+- [x] Coerción automática de literales `"..."` → `.to_string()` en campos `str`, `let x: str` y retornos `-> str`.
+- [x] Auto-`.as_ref()` para `self.db` / `state.db` (`Arc[DatabaseConnection]`) en llamadas SeaORM y `paginate_select`.
+- [x] Constructores ergonómicos de `*ActiveModel` con `Set(...)` y `..Default::default()` implícitos.
+- [x] Especificación `specs/17-language-ergonomics.md`.
+
+## Fase 19 — Primitivas Cloud Persistentes y Distribuidas (`v0.5`)
+- [x] `DatabaseJobStore` persistente en tabla `_flowrust_jobs` sobre SeaORM con estados y reintentos (`crates/flowrust-runtime/src/jobs.rs`).
+- [x] `RealtimeBackend` extensible y `RedisRealtimeBackend` bajo feature flag `redis-pubsub` (`crates/flowrust-runtime/src/ws.rs`).
+- [x] Especificación `specs/18-distributed-cloud-primitives.md`.
+
+---
+
+## Fase 20 — Loop Suscriptor en `RedisRealtimeBackend` (`v0.6`)
+- [x] Tarea en segundo plano `start_listener()` sobre `get_async_pubsub()` consumiendo `into_on_message()` y reenviando al `broadcast::Sender` local (`ws.rs`).
+- [x] Especificación `specs/19-redis-pubsub-subscriber.md`.
+
+## Fase 21 — Cableado Declarativo en `AppState` y `flowrust.toml` (`v0.6`)
+- [x] Campos `redis_url` y `realtime_channel` en `AppConfig` (`crates/flowrust-runtime/src/config.rs`).
+- [x] `CodegenConfig` en `codegen.rs` y lectura de `jobs_backend` / `realtime_backend` en `flowrust-cli` para inyectar `jobs` y `realtime` en `AppState`.
+- [x] Especificación `specs/20-declarative-cloud-wiring.md`.
+
+## Fase 22 — Suite E2E Automatizada en CI (`v0.6`)
+- [x] Workflow `.github/workflows/ci.yml` (`workspace-checks`, `examples-e2e` y `live-databases` con PostgreSQL 16 y MySQL 8).
+- [x] Especificación `specs/21-ci-e2e-suite.md`.
+
+## Fase 23 — Empaquetado `.vsix` y Releases Binarios (`v1.0`)
+- [x] `.vscodeignore` en `editors/vscode/` y workflow `.github/workflows/release.yml` para binarios multiplataforma + `.vsix`.
+- [x] Especificación `specs/22-packaging-and-distribution.md`.
+
+## Fase 24 — Interoperabilidad con Crates Externos (`[dependencies]` + `use`) (`v1.0`)
+- [x] `TokenKind::Use`, `Item::Use(String)` y emisión deduplicada en `flowrust-compiler`.
+- [x] Lectura e inyección de `[dependencies]` desde `flowrust.toml` hacia el `Cargo.toml` generado en `flowrust-cli`.
+- [x] Especificación `specs/23-external-crates-interop.md`.
+
+## Fase 25 — Sintaxis Moderna, Tipos Estándar y Ergonomía de Endpoints (`v1.0`)
+- [x] Retorno con `:` opcional en `parser.rs` (alternativa a `->`), extractores cortos (`state: AppState`, `id: Path[T]`, `q: Query[T]`, `dto: Validated[T]`) y `Entity.get_or_404(db, id)` en `codegen.rs`.
+- [x] Tipos estándar (`string`, `double`, `decimal`, `number`, `long`, `byte`, `void`, `List[T]`, `Array[T]`, `Dictionary[K, V]`, `Dict[K, V]`, `Map[K, V]`, `DateTime`, `Guid`/`Uuid`) en `codegen.rs` (incluyendo SQL ORM), `typecheck.rs`, `openapi.rs` y `flowrust-lsp`.
+- [x] `ApiResult[T]`, `ApiCreated[T]`, `ok()`, `created()`, `no_content()` y `Page.map(...)` en `flowrust-runtime`.
+- [x] Especificación `specs/24-modern-syntax-sugar.md`.
+
 --- SPEC: 01-syntax-and-types.md (01 — Sintaxis, Bloques y Sistema de Tipos) ---
 
 # 01 — Sintaxis, Bloques y Sistema de Tipos
@@ -485,13 +668,13 @@ Los **contratos** (`struct`, `entity`, `interface`, firmas de `fn` / `async fn`,
 
 ```flowrust
 struct UserProfile {
-    id: int
-    username: str
-    email: Option[str]
-    tags: list[str]
+    id: long
+    username: string
+    email: Option[string]
+    tags: List[string]
 }
 
-fn format_greeting(ref user: UserProfile, active: bool) -> str {
+fn format_greeting(ref user: UserProfile, active: bool): string {
     if not active {
         return f"Usuario inactivo: {user.username}"
     }
@@ -499,7 +682,7 @@ fn format_greeting(ref user: UserProfile, active: bool) -> str {
     return f"{prefix}, {user.username}!"
 }
 
-fn append_tag(mut tags: list[str], tag: str) {
+fn append_tag(mut tags: List[string], tag: string): void {
     if not tags.contains(ref tag) {
         tags.push(tag)
     }
@@ -533,16 +716,19 @@ fn append_tag(mut tags: list[str], tag: str) {
 
 | Tipo en FlowRust | Tipo en Rust | Notas |
 | :--- | :--- | :--- |
-| `int` | `i64` | Entero con signo de 64 bits (alineado con IDs SQL/JSON) |
-| `float` | `f64` | Flotante de 64 bits |
-| `str` | `String` | En parámetro `ref s: str` puede optimizarse a `&str` |
+| `long` / `int` | `i64` | Entero con signo de 64 bits (alineado con IDs SQL/JSON) |
+| `double` / `decimal` / `float` | `f64` | Flotante de 64 bits |
+| `byte` | `u8` | Entero sin signo de 8 bits |
+| `string` / `str` | `String` | Coerción automática de literales `"..."`; `&str` con `ref` |
 | `bool` | `bool` | Booleano estándar |
-| `list[T]` | `Vec<T>` | Vector dinámico |
-| `map[K, V]` | `std::collections::HashMap<K, V>` | Mapa hash estándar |
+| `List[T]` / `Array[T]` / `list[T]` | `Vec<T>` | Vector dinámico |
+| `Dictionary[K, V]` / `map[K, V]` | `std::collections::HashMap<K, V>` | Mapa hash estándar |
+| `DateTime` | `chrono::DateTime<chrono::Utc>` | Fecha y hora UTC |
+| `Guid` / `Uuid` | `uuid::Uuid` | Identificador único UUID v4 |
 | `Option[T]` | `Option<T>` | Valores opcionales (`Some(v)` / `None`) |
 | `Result[T, E]` | `Result<T, E>` | Manejo explícito de errores (`Ok(v)` / `Err(e)`) |
 | `Arc[T]` | `std::sync::Arc<T>` | Conteo atómico de referencias para concurrencia |
-| `()` | `()` | Unidad (retorno implícito si se omite `->`) |
+| `void` / `()` | `()` | Unidad (retorno implícito si se omite `: Tipo`) |
 
 ---
 
@@ -575,31 +761,30 @@ FlowRust integra **SeaORM** como capa de persistencia asíncrona. En lugar de es
 @table("tasks")
 entity Task {
     @primary_key
-    id: int
+    id: long
 
     @unique
-    slug: str
+    slug: string
 
-    title: str
+    title: string
     completed: bool
-    owner_id: int
+    owner_id: long
 
     @belongs_to(entity = "User", from = "owner_id", to = "id")
     owner: Option[User]
 }
 
-async fn create_task(ref db: DatabaseConnection, title: str, owner_id: int) -> Result[Task, ApiError] {
+async fn create_task(db: Arc[DatabaseConnection], title: string, owner_id: long): Result[TaskModel, ApiError] {
     let model = TaskActiveModel {
-        title: Set(title),
-        completed: Set(false),
-        owner_id: Set(owner_id),
-        ..Default.default()
+        title: title,
+        completed: false,
+        owner_id: owner_id,
     }
     let saved = model.insert(db).await?
     return Ok(saved)
 }
 
-async fn list_pending_tasks(ref db: DatabaseConnection, owner_id: int) -> Result[list[Task], ApiError] {
+async fn list_pending_tasks(db: Arc[DatabaseConnection], owner_id: long): Result[List[TaskModel], ApiError] {
     let tasks = Task.find()
         .filter(TaskColumn.OwnerId.eq(owner_id))
         .filter(TaskColumn.Completed.eq(false))
@@ -678,12 +863,12 @@ FlowRust construye endpoints HTTP sobre **Axum** utilizando atributos declarativ
 struct CreateTaskDto {
     @min_len(3)
     @max_len(120)
-    title: str
-    description: Option[str]
+    title: string
+    description: Option[string]
 }
 
 impl CreateTaskDto {
-    fn validate(ref self) -> Result[(), ApiError] {
+    fn validate(ref self): Result[(), ApiError] {
         if self.title.trim() == "reserved" {
             return Err(ApiError.validation("title", "Title cannot be 'reserved'"))
         }
@@ -692,25 +877,23 @@ impl CreateTaskDto {
 }
 
 struct TaskResponseDto {
-    id: int
-    title: str
+    id: long
+    title: string
     completed: bool
 }
 
 @group("/api/v1/tasks")
 mod tasks_routes {
     @get("/")
-    async fn list_tasks(
-        State(ref state): State[AppState]
-    ) -> Result[Json[list[TaskResponseDto]], ApiError] {
+    async fn list_tasks(state: AppState): ApiResult[List[TaskResponseDto]] {
         // ...
     }
 
     @post("/")
     async fn create_task(
-        State(ref state): State[AppState],
-        ValidatedJson(dto): ValidatedJson[CreateTaskDto]
-    ) -> Result[(StatusCode, Json[TaskResponseDto]), ApiError] {
+        state: AppState,
+        dto: Validated[CreateTaskDto]
+    ): ApiCreated[TaskResponseDto] {
         // ...
     }
 }
@@ -785,12 +968,12 @@ FlowRust separa los contratos de negocio de su implementación mediante `interfa
 
 ```flowrust
 interface TaskRepository {
-    async fn find_by_id(ref self, id: int) -> Result[Option[Task], ApiError]
+    async fn find_by_id(ref self, id: long): Result[Option[TaskModel], ApiError]
 }
 
 struct CreateTaskCmd {
-    title: str
-    owner_id: int
+    title: string
+    owner_id: long
 }
 
 impl Command for CreateTaskCmd {
@@ -802,7 +985,7 @@ struct CreateTaskHandler {
 }
 
 impl CommandHandler[CreateTaskCmd] for CreateTaskHandler {
-    async fn handle(ref self, cmd: CreateTaskCmd) -> Result[TaskResponseDto, ApiError] {
+    async fn handle(ref self, cmd: CreateTaskCmd): Result[TaskResponseDto, ApiError] {
         // Lógica de negocio desacoplada de HTTP
     }
 }
@@ -876,15 +1059,15 @@ La seguridad en FlowRust es de primera clase y se apoya en crates auditados de R
 @require_role("member")
 async fn create_task(
     auth: AuthUser,
-    State(ref state): State[AppState],
-    ValidatedJson(dto): ValidatedJson[CreateTaskDto]
-) -> Result[(StatusCode, Json[TaskResponseDto]), ApiError] {
+    state: AppState,
+    dto: Validated[CreateTaskDto]
+): ApiCreated[TaskResponseDto] {
     let cmd = CreateTaskCmd {
         title: dto.title,
         owner_id: auth.user_id()?,
     }
-    let created = state.mediator.send(cmd).await?
-    return Ok((StatusCode::CREATED, Json(created)))
+    let res = state.mediator.send(cmd).await?
+    return created(res)
 }
 ```
 
@@ -1003,7 +1186,7 @@ enum TaskPriority {
     High,
 }
 
-fn priority_label(p: TaskPriority) -> str {
+fn priority_label(p: TaskPriority): string {
     let labels = ["baja", "media", "alta"]
     match p {
         TaskPriority.Low => return labels[0]
@@ -1055,10 +1238,10 @@ FlowRust integra observabilidad y pruebas nativas sin configuración adicional:
 
 ```flowrust
 test "create task dto rejects short titles" {
-    let invalid = CreateTaskDto { title: "ab".to_string() }
+    let invalid = CreateTaskDto { title: "ab" }
     assert(invalid.validate().is_err())
 
-    let valid = CreateTaskDto { title: "Deploy FlowRust".to_string() }
+    let valid = CreateTaskDto { title: "Deploy FlowRust" }
     assert(valid.validate().is_ok())
 }
 ```
@@ -1118,11 +1301,11 @@ Para cargas de producción, FlowRust provee:
 ```flowrust
 @get("/")
 async fn list_tasks_paged(
-    State(ref state): State[AppState],
-    Query(q): Query[PageQuery]
-) -> Result[Json[Page[TaskModel]], ApiError] {
-    let page = paginate_select(Task.find(), state.db.as_ref(), ref q).await?
-    return Ok(Json(page))
+    state: AppState,
+    q: Query[PageQuery]
+): ApiResult[Page[TaskModel]] {
+    let page = paginate_select(Task.find(), state.db, ref q).await?
+    return ok(page)
 }
 ```
 
@@ -1272,9 +1455,9 @@ FlowRust incorpora un sistema de validación fluida inspirado en `FluentValidati
 struct CreateNoteDto {
     @min_len(3)
     @max_len(120)
-    title: str
+    title: string
     @not_empty
-    content: str
+    content: string
 }
 
 validator CreateNoteValidator for CreateNoteDto {
@@ -1334,4 +1517,240 @@ A diferencia de la validación *fail-fast*, `FluentValidator` evalúa todas las 
 | **Números** | `.greater_than(n)`, `.greater_than_or_equal(n)`, `.less_than(n)`, `.less_than_or_equal(n)`, `.inclusive_between(min, max)`, `.exclusive_between(min, max)` |
 | **Colecciones** | `.not_empty()`, `.min_items(n)`, `.max_items(n)` |
 | **Personalizadas y Flujo** | `.must(\|v\| ..., msg)`, `.when(cond)`, `.unless(cond)`, `.with_message(msg)`, `.with_code(code)` |
+
+--- SPEC: 15-lsp-multifile-and-navigation.md (15 — LSP Multi-archivo, Go-to-Definition y Rename) ---
+
+# 15 — LSP Multi-archivo, Go-to-Definition y Rename
+
+## Estado de Implementación
+- [x] Especificación de resolución multi-archivo y navegación en IDE.
+- [x] Cargador `load_project_with_overrides` con trazabilidad por archivo en `flowrust-compiler` (`loader.rs`) (Fase 16).
+- [x] Diagnósticos, autocompletado, hover, `textDocument/definition` y `textDocument/rename` multi-archivo en `flowrust-lsp` y `editors/vscode/` (Fase 16).
+
+---
+
+## Resumen
+
+Para proyectos modulares (*Vertical Slice* o arquitectura por capas) divididos con `import "..."`, `flowrust-lsp` resuelve el grafo completo del proyecto desde `flowrust.toml` (`entry = "src/main.fr"`), manteniendo en memoria los buffers sin guardar del editor:
+
+1. **Diagnósticos y Completado Multi-archivo:** `compute_diagnostics_for_uri`, `compute_completions_with_state` y `compute_hover_with_state` ven entidades, DTOs, enums, interfaces, funciones y validadores declarados en otros archivos `.fr`.
+2. **Go-to-Definition (`F12` / `textDocument/definition`):** Navega directamente al archivo y línea exacta donde se declaró el símbolo.
+3. **Rename Symbol (`F2` / `textDocument/rename`):** Renombra identificadores de forma consistente en todos los archivos `.fr` del proyecto.
+
+--- SPEC: 16-deep-typechecker.md (16 — Typechecker Semántico Profundo) ---
+
+# 16 — Typechecker Semántico Profundo
+
+## Estado de Implementación
+- [x] Especificación de inferencia local y validación de expresiones, retornos y `match`.
+- [x] Tabla de símbolos (`TypeEnv`), scopes léxicos e inferencia en `crates/flowrust-compiler/src/typecheck.rs` (Fase 17).
+
+---
+
+## Resumen
+
+Además de las validaciones estructurales iniciales (duplicados, relaciones SeaORM, colisiones HTTP, `@require_role` y `validator`), `typecheck::check_program` ejecuta un análisis semántico profundo sobre cuerpos de funciones, `impl` y rutas antes de invocar a `rustc`:
+
+1. **Verificación de `let` y `return`:** Detecta incompatibilidades entre el tipo anotado o de retorno (`int`, `float`, `str`, `bool`) y el tipo inferido de la expresión.
+2. **Acceso a campos (`expr.campo`):** Verifica que el campo exista en el `struct` o `entity` objetivo.
+3. **Aridad de llamadas locales:** Valida el número de argumentos al invocar funciones declaradas en el proyecto.
+4. **Exhaustividad de `match` sobre `enum`:** Advierte si faltan variantes por cubrir cuando no existe un brazo comodín `_`.
+5. **Condiciones y operadores:** Valida que `if` y `not` reciban expresiones `bool` y que las operaciones aritméticas operen sobre tipos compatibles.
+
+--- SPEC: 17-language-ergonomics.md (17 — Ergonomía del Lenguaje `.fr`) ---
+
+# 17 — Ergonomía del Lenguaje `.fr`
+
+## Estado de Implementación
+- [x] Especificación de azúcar sintáctico retrocompatible.
+- [x] Coerción automática de literales `str`, auto-`.as_ref()` para `Arc[DatabaseConnection]` y constructores ergonómicos `*ActiveModel` en `codegen.rs` (Fase 18).
+
+---
+
+## Resumen
+
+Para acercar la fluidez de `.fr` a lenguajes modernos manteniendo 100% de compatibilidad con la sintaxis explícita:
+
+1. **Coerción automática de literales `str`:** En campos `str` de `struct`, variables `let x: str = "..."` y retornos `-> str`, el compilador emite `.to_string()` automáticamente sobre literales de texto.
+2. **Auto-préstamo de `Arc[DatabaseConnection]`:** En llamadas SeaORM (`insert`, `update`, `delete`, `save`, `all`, `one`, `exec`, `count`, `paginate`, `paginate_select`), pasar `self.db` o `state.db` emite `.as_ref()` automáticamente.
+3. **Constructores ergonómicos de `*ActiveModel`:** En `NombreActiveModel { campo: valor }`, los campos se envuelven automáticamente en `Set(valor)` (si no usan ya `Set`/`Unchanged`/`NotSet`) y se añade `..Default::default()` cuando se omite el *spread*.
+
+```flowrust
+let model = NoteActiveModel {
+    title: cmd.title,
+    content: cmd.content,
+    archived: false,
+    owner_id: cmd.owner_id,
+}
+let saved = model.insert(self.db).await?
+```
+
+--- SPEC: 18-distributed-cloud-primitives.md (18 — Primitivas Cloud Persistentes y Distribuidas (`v0.5`)) ---
+
+# 18 — Primitivas Cloud Persistentes y Distribuidas (`v0.5`)
+
+## Estado de Implementación
+- [x] Especificación de `DatabaseJobStore` y `RealtimeBackend` con soporte Redis opcional.
+- [x] `DatabaseJobStore` (`_flowrust_jobs`) en `crates/flowrust-runtime/src/jobs.rs` (Fase 19).
+- [x] `RealtimeBackend` y `RedisRealtimeBackend` (`--features redis-pubsub`) en `crates/flowrust-runtime/src/ws.rs` (Fase 19).
+
+---
+
+## Resumen
+
+Para escalar FlowRust a entornos multi-instancia sin perder trabajos ni mensajes en tiempo real:
+
+1. **`DatabaseJobStore` (`jobs.rs`):**
+   - Persiste trabajos en la tabla `_flowrust_jobs` sobre `sea-orm` (`SQLite`, `PostgreSQL`, `MySQL`).
+   - Soporta estados `pending`, `running`, `completed`, `failed` y reintentos automáticos hasta `max_attempts`.
+2. **`RealtimeBackend` y `RedisRealtimeBackend` (`ws.rs`):**
+   - `RealtimeHub` delega en el trait `RealtimeBackend` (por defecto `InMemoryRealtimeBackend` sobre `tokio::sync::broadcast`).
+   - Activando el feature flag `redis-pubsub` en `flowrust-runtime`, `RedisRealtimeBackend::connect(redis_url, channel, capacity)` publica eventos a través de **Redis Pub/Sub**.
+
+--- SPEC: 19-redis-pubsub-subscriber.md (19 — Loop Suscriptor en `RedisRealtimeBackend` (`v0.6`)) ---
+
+# 19 — Loop Suscriptor en `RedisRealtimeBackend` (`v0.6`)
+
+## Estado de Implementación
+- [x] Especificación de sincronización bidireccional multi-nodo sobre Redis Pub/Sub.
+- [x] `RedisRealtimeBackend::start_listener()` y suscripción automática en `connect()` (`crates/flowrust-runtime/src/ws.rs`) (Fase 20).
+
+---
+
+## Resumen
+
+Para completar la comunicación bidireccional entre múltiples instancias de FlowRust:
+
+1. Al conectar `RedisRealtimeBackend::connect(redis_url, channel, capacity)` dentro de un runtime Tokio activo, se inicia automáticamente `start_listener()`.
+2. El *listener* abre `client.get_async_pubsub()`, se suscribe al canal configurado (`REALTIME_CHANNEL`) y consume el *stream* `into_on_message()`.
+3. Cada `RealtimeMessage` recibido desde Redis se deserializa y se reenvía al `broadcast::Sender` local, con reconexión y trazabilidad vía `tracing::warn!`.
+
+--- SPEC: 20-declarative-cloud-wiring.md (20 — Cableado Declarativo de `DatabaseJobStore` y `RedisRealtimeBackend` (`v0.6`)) ---
+
+# 20 — Cableado Declarativo de `DatabaseJobStore` y `RedisRealtimeBackend` (`v0.6`)
+
+## Estado de Implementación
+- [x] Especificación de `jobs_backend` y `realtime_backend` en `flowrust.toml`.
+- [x] `AppConfig.redis_url` / `realtime_channel` en `flowrust-runtime` (`config.rs`) (Fase 21).
+- [x] `CodegenConfig` en `flowrust-compiler` (`codegen.rs`) y lectura desde `flowrust-cli` (Fase 21).
+
+---
+
+## Resumen
+
+Sin necesidad de escribir código Rust manual en `main.rs`, `flowrust.toml` permite habilitar backends persistentes y distribuidos directamente en `AppState`:
+
+```toml
+[project]
+name = "mi_api"
+version = "0.1.0"
+entry = "src/main.fr"
+database_driver = "postgres"
+jobs_backend = "database"
+realtime_backend = "redis"
+```
+
+- **`jobs_backend = "database"`:** Inyecta `pub jobs: DatabaseJobStore` en `AppState` y ejecuta `jobs.ensure_table().await?` al arranque.
+- **`realtime_backend = "redis"`:** Habilita `--features redis-pubsub` en el `Cargo.toml` generado, inyecta `pub realtime: RealtimeHub` en `AppState` y conecta `RedisRealtimeBackend` usando `REDIS_URL` y `REALTIME_CHANNEL` (con respaldo en memoria en desarrollo si `REDIS_URL` no está definido).
+
+--- SPEC: 21-ci-e2e-suite.md (21 — Suite E2E Automatizada en CI (`v0.6`)) ---
+
+# 21 — Suite E2E Automatizada en CI (`v0.6`)
+
+## Estado de Implementación
+- [x] Especificación de pipeline CI multi-job.
+- [x] Workflow `.github/workflows/ci.yml` con pruebas de workspace, ejemplos y bases de datos vivas (Fase 22).
+
+---
+
+## Resumen
+
+El pipeline `.github/workflows/ci.yml` valida cada `push` y `pull_request` mediante tres *jobs*:
+
+1. **`workspace-checks`:** `cargo check --workspace`, `cargo check -p flowrust-runtime --features redis-pubsub` y `cargo test --workspace`.
+2. **`examples-e2e`:** Verifica formato (`flowrust fmt --check`), sintaxis/semántica (`flowrust check`) y pruebas nativas (`flowrust test`) sobre `examples/tasks_api` y `examples/notes_vertical_slice`.
+3. **`live-databases`:** Levanta contenedores **PostgreSQL 16** y **MySQL 8** y ejecuta `flowrust migrate up` en vivo sobre ambos motores.
+
+--- SPEC: 22-packaging-and-distribution.md (22 — Empaquetado `.vsix` y Releases Binarios (`v1.0`)) ---
+
+# 22 — Empaquetado `.vsix` y Releases Binarios (`v1.0`)
+
+## Estado de Implementación
+- [x] Especificación de empaquetado VS Code y publicación multiplataforma.
+- [x] `.vscodeignore` en `editors/vscode/` y workflow `.github/workflows/release.yml` (Fase 23).
+
+---
+
+## Resumen
+
+Al publicar un tag `v*` (por ejemplo `v1.0.0`), `.github/workflows/release.yml` automatiza la distribución oficial de FlowRust:
+
+1. **Binarios nativos (`flowrust` y `flowrust-lsp`):** Compilados en `--release --locked` para Linux (`x86_64-unknown-linux-gnu`), Windows (`x86_64-pc-windows-msvc`) y macOS (`aarch64-apple-darwin`).
+2. **Extensión VS Code (`.vsix`):** Empaquetada desde `editors/vscode/` con `@vscode/vsce package` respetando `.vscodeignore`.
+3. **GitHub Releases:** Publica automáticamente los archivos `.tar.gz`, `.zip` y `.vsix` junto con las notas de lanzamiento.
+
+--- SPEC: 23-external-crates-interop.md (23 — Interoperabilidad con Crates Externos (`[dependencies]` + `use`)) ---
+
+# 23 — Interoperabilidad con Crates Externos (`[dependencies]` + `use`)
+
+## Estado de Implementación
+- [x] Especificación de `[dependencies]` en `flowrust.toml` y sentencia `use` en `.fr`.
+- [x] `TokenKind::Use`, `Item::Use(String)`, parser y codegen deduplicado en `flowrust-compiler` (Fase 24).
+- [x] Lectura e inyección de `[dependencies]` en `Cargo.toml` generado desde `flowrust-cli` (Fase 24).
+
+---
+
+## Resumen
+
+Para utilizar cualquier librería del ecosistema Rust (`crates.io`, rutas locales o git) directamente en FlowRust:
+
+1. **Declaración en `flowrust.toml`:**
+   ```toml
+   [dependencies]
+   reqwest = { version = "0.12", features = ["json"] }
+   chrono = { version = "0.4", features = ["serde"] }
+   ```
+2. **Importación en `.fr` con `use`:**
+   - Acepta tanto sintaxis con punto (`use reqwest.Client`, `use chrono.{DateTime, Utc}`) como con `::` (`use reqwest::Client`).
+   - El compilador emite `use ...;` deduplicados en la cabecera del Rust generado.
+
+--- SPEC: 24-modern-syntax-sugar.md (24 — Sintaxis Moderna, Tipos Estándar y Ergonomía de Endpoints (`v1.0`)) ---
+
+# 24 — Sintaxis Moderna, Tipos Estándar y Ergonomía de Endpoints (`v1.0`)
+
+## Estado de Implementación
+- [x] Especificación de retornos con `:`, alias de tipos estándar, extractores cortos, `ApiResult`/`ok`/`created`/`no_content`, `get_or_404` y `Page.map`.
+- [x] Retorno con `:` en `parser.rs` y extractores cortos + `get_or_404` + mapeo SQL ORM en `codegen.rs` (Fase 25).
+- [x] `ApiResult<T>`, `ApiCreated<T>`, `ok`, `created`, `no_content`, `Page::map`, `DateTime` y `Uuid` en `flowrust-runtime` (Fase 25).
+
+---
+
+## Resumen
+
+Para ofrecer una experiencia de escritura directa y moderna conservando 100% de compatibilidad con la sintaxis clásica:
+
+1. **Retorno con `:` (alternativa a `->`):**
+   ```flowrust
+   fn saludar(nombre: string): string {
+       return f"Hola {nombre}"
+   }
+   ```
+2. **Tipos estándar y alias modernos:**
+   - `string` → `String`
+   - `long` → `i64`
+   - `double` / `decimal` / `number` → `f64`
+   - `byte` → `u8`
+   - `void` → `()`
+   - `List[T]` / `Array[T]` → `Vec<T>`
+   - `Dictionary[K, V]` / `Dict[K, V]` / `Map[K, V]` → `HashMap<K, V>`
+   - `DateTime` → `DateTime<Utc>`
+   - `Guid` / `Uuid` → `Uuid`
+3. **Extractores cortos, `ApiResult[T]`, `get_or_404` y `Page.map`:**
+   ```flowrust
+   @get("/{id}")
+   async fn get_note(state: AppState, id: Path[long]): ApiResult[NoteResponseDto] {
+       let note = Note.get_or_404(state.db, id).await?
+       return ok(to_note_response(note))
+   }
+   ```
 

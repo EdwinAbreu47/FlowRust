@@ -20,13 +20,13 @@ Los **contratos** (`struct`, `entity`, `interface`, firmas de `fn` / `async fn`,
 
 ```flowrust
 struct UserProfile {
-    id: int
-    username: str
-    email: Option[str]
-    tags: list[str]
+    id: long
+    username: string
+    email: Option[string]
+    tags: List[string]
 }
 
-fn format_greeting(ref user: UserProfile, active: bool) -> str {
+fn format_greeting(ref user: UserProfile, active: bool): string {
     if not active {
         return f"Usuario inactivo: {user.username}"
     }
@@ -34,7 +34,7 @@ fn format_greeting(ref user: UserProfile, active: bool) -> str {
     return f"{prefix}, {user.username}!"
 }
 
-fn append_tag(mut tags: list[str], tag: str) {
+fn append_tag(mut tags: List[string], tag: string): void {
     if not tags.contains(ref tag) {
         tags.push(tag)
     }
@@ -68,16 +68,19 @@ fn append_tag(mut tags: list[str], tag: str) {
 
 | Tipo en FlowRust | Tipo en Rust | Notas |
 | :--- | :--- | :--- |
-| `int` | `i64` | Entero con signo de 64 bits (alineado con IDs SQL/JSON) |
-| `float` | `f64` | Flotante de 64 bits |
-| `str` | `String` | En parámetro `ref s: str` puede optimizarse a `&str` |
+| `long` / `int` | `i64` | Entero con signo de 64 bits (alineado con IDs SQL/JSON) |
+| `double` / `decimal` / `float` | `f64` | Flotante de 64 bits |
+| `byte` | `u8` | Entero sin signo de 8 bits |
+| `string` / `str` | `String` | Coerción automática de literales `"..."`; `&str` con `ref` |
 | `bool` | `bool` | Booleano estándar |
-| `list[T]` | `Vec<T>` | Vector dinámico |
-| `map[K, V]` | `std::collections::HashMap<K, V>` | Mapa hash estándar |
+| `List[T]` / `Array[T]` / `list[T]` | `Vec<T>` | Vector dinámico |
+| `Dictionary[K, V]` / `map[K, V]` | `std::collections::HashMap<K, V>` | Mapa hash estándar |
+| `DateTime` | `chrono::DateTime<chrono::Utc>` | Fecha y hora UTC |
+| `Guid` / `Uuid` | `uuid::Uuid` | Identificador único UUID v4 |
 | `Option[T]` | `Option<T>` | Valores opcionales (`Some(v)` / `None`) |
 | `Result[T, E]` | `Result<T, E>` | Manejo explícito de errores (`Ok(v)` / `Err(e)`) |
 | `Arc[T]` | `std::sync::Arc<T>` | Conteo atómico de referencias para concurrencia |
-| `()` | `()` | Unidad (retorno implícito si se omite `->`) |
+| `void` / `()` | `()` | Unidad (retorno implícito si se omite `: Tipo`) |
 
 ---
 

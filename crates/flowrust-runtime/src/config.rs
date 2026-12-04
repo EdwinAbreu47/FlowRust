@@ -12,6 +12,8 @@ pub struct AppConfig {
     pub rate_limit_max: u32,
     pub rate_limit_window_secs: u64,
     pub server_addr: String,
+    pub redis_url: Option<String>,
+    pub realtime_channel: String,
 }
 
 impl AppConfig {
@@ -32,6 +34,9 @@ impl AppConfig {
             rate_limit_window_secs: parse_var("RATE_LIMIT_WINDOW_SECS", &dotenv, 60),
             server_addr: read_var("SERVER_ADDR", &dotenv)
                 .unwrap_or_else(|| "127.0.0.1:3000".to_string()),
+            redis_url: read_var("REDIS_URL", &dotenv).filter(|s| !s.trim().is_empty()),
+            realtime_channel: read_var("REALTIME_CHANNEL", &dotenv)
+                .unwrap_or_else(|| "flowrust:realtime".to_string()),
         })
     }
 
@@ -49,6 +54,9 @@ impl AppConfig {
             rate_limit_window_secs: parse_var("RATE_LIMIT_WINDOW_SECS", &dotenv, 60),
             server_addr: read_var("SERVER_ADDR", &dotenv)
                 .unwrap_or_else(|| "127.0.0.1:3000".to_string()),
+            redis_url: read_var("REDIS_URL", &dotenv).filter(|s| !s.trim().is_empty()),
+            realtime_channel: read_var("REALTIME_CHANNEL", &dotenv)
+                .unwrap_or_else(|| "flowrust:realtime".to_string()),
         }
     }
 }

@@ -10,9 +10,9 @@ FlowRust incorpora un sistema de validación fluida inspirado en `FluentValidati
 struct CreateNoteDto {
     @min_len(3)
     @max_len(120)
-    title: str
+    title: string
     @not_empty
-    content: str
+    content: string
 }
 
 validator CreateNoteValidator for CreateNoteDto {

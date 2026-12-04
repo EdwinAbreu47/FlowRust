@@ -2,27 +2,27 @@
 mod auth_login_route {
     @post("/login")
     async fn login(
-    State(ref state): State[AppState],
-    ValidatedJson(dto): ValidatedJson[LoginDto]
-    ) -> Result[Json[AuthResponseDto], ApiError] {
+        state: AppState,
+        dto: Validated[LoginDto]
+    ): ApiResult[AuthResponseDto] {
         let found = User.find()
-        .filter(UserColumn.Email.eq(dto.email))
-        .one(state.db.as_ref())
-        .await?
+            .filter(UserColumn.Email.eq(dto.email))
+            .one(state.db)
+            .await?
 
         if found.is_none() {
             return Err(ApiError.unauthorized("Invalid credentials"))
         }
         let user = found.unwrap()
-        let ok = verify_password(ref dto.password, ref user.password_hash)?
-        if not ok {
+        let is_valid = verify_password(ref dto.password, ref user.password_hash)?
+        if not is_valid {
             return Err(ApiError.unauthorized("Invalid credentials"))
         }
 
         let token = issue_token(ref state.jwt, user.id.to_string(), ["member".to_string()])?
-        return Ok(Json(AuthResponseDto {
+        return ok(AuthResponseDto {
             access_token: token,
-            token_type: "Bearer".to_string(),
-        }))
+            token_type: "Bearer",
+        })
     }
 }

@@ -13,10 +13,25 @@ pub fn generate_rust(program: &Program) -> Result<String, CompileError> {
     Ok(cg.out)
 }
 
+/// Opciones declarativas de cableado para `AppState` y `main()` leídas desde `flowrust.toml`.
+#[derive(Debug, Clone, Default)]
+pub struct CodegenConfig {
+    pub enable_jobs: bool,
+    pub enable_redis_realtime: bool,
+}
+
 /// Genera un `main.rs` ejecutable completo a partir de un `Program` AST.
 /// Si el programa no define `fn main`, genera `AppState` y `#[tokio::main] async fn main()`
 /// conectando automáticamente los módulos con `@group(...)` y handlers del `Mediator`.
 pub fn generate_executable_rust(program: &Program) -> Result<String, CompileError> {
+    generate_executable_rust_with_config(program, &CodegenConfig::default())
+}
+
+/// Genera un `main.rs` ejecutable inyectando opcionalmente `DatabaseJobStore` y `RealtimeHub` en `AppState`.
+pub fn generate_executable_rust_with_config(
+    program: &Program,
+    codegen_cfg: &CodegenConfig,
+) -> Result<String, CompileError> {
     let mut body = generate_rust(program)?;
 
     let has_main = program
@@ -86,6 +101,12 @@ pub fn generate_executable_rust(program: &Program) -> Result<String, CompileErro
         body.push_str("    pub db: Arc<DatabaseConnection>,\n");
         body.push_str("    pub mediator: Arc<Mediator>,\n");
         body.push_str("    pub jwt: JwtConfig,\n");
+        if codegen_cfg.enable_jobs {
+            body.push_str("    pub jobs: DatabaseJobStore,\n");
+        }
+        if codegen_cfg.enable_redis_realtime {
+            body.push_str("    pub realtime: RealtimeHub,\n");
+        }
         body.push_str("}\n\n");
         body.push_str("impl AsRef<JwtConfig> for AppState {\n");
         body.push_str("    fn as_ref(&self) -> &JwtConfig { &self.jwt }\n");
@@ -133,7 +154,23 @@ pub fn generate_executable_rust(program: &Program) -> Result<String, CompileErro
             }
         }
 
-        body.push_str("    let state = AppState { db: Arc::clone(&db), mediator: Arc::new(mediator), jwt: JwtConfig::new(cfg.jwt_secret.clone(), cfg.jwt_ttl_seconds) };\n");
+        let mut state_fields = String::from(
+            "db: Arc::clone(&db), mediator: Arc::new(mediator), jwt: JwtConfig::new(cfg.jwt_secret.clone(), cfg.jwt_ttl_seconds)",
+        );
+        if codegen_cfg.enable_jobs {
+            body.push_str("    let jobs = DatabaseJobStore::new(Arc::clone(&db));\n");
+            body.push_str("    jobs.ensure_table().await?;\n");
+            state_fields.push_str(", jobs");
+        }
+        if codegen_cfg.enable_redis_realtime {
+            body.push_str("    let realtime = if let Some(ref r_url) = cfg.redis_url {\n");
+            body.push_str("        RealtimeHub::with_backend(Arc::new(RedisRealtimeBackend::connect(r_url, &cfg.realtime_channel, 64)?))\n");
+            body.push_str("    } else {\n");
+            body.push_str("        RealtimeHub::new(64)\n");
+            body.push_str("    };\n");
+            state_fields.push_str(", realtime");
+        }
+        body.push_str(&format!("    let state = AppState {{ {state_fields} }};\n"));
         body.push_str("    let limiter = RateLimiter::new(cfg.rate_limit_max, cfg.rate_limit_window_secs);\n");
         let openapi_json = crate::openapi::generate_openapi_json(program, "FlowRust API", "0.1.0");
         body.push_str(&format!(
@@ -178,6 +215,8 @@ struct Codegen {
     indent: usize,
     declarative_validators: BTreeMap<String, Vec<String>>,
     manual_validators: std::collections::HashSet<String>,
+    struct_string_fields: BTreeMap<String, std::collections::HashSet<String>>,
+    current_fn_returns_str: bool,
 }
 
 impl Codegen {
@@ -187,6 +226,8 @@ impl Codegen {
             indent: 0,
             declarative_validators: BTreeMap::new(),
             manual_validators: std::collections::HashSet::new(),
+            struct_string_fields: BTreeMap::new(),
+            current_fn_returns_str: false,
         }
     }
 
@@ -210,6 +251,15 @@ impl Codegen {
                     if !checks.is_empty() {
                         self.declarative_validators.insert(s.name.clone(), checks);
                     }
+                    let str_fields = s
+                        .fields
+                        .iter()
+                        .filter(|f| self.emit_type(&f.node.ty.node) == "String")
+                        .map(|f| f.node.name.clone())
+                        .collect::<std::collections::HashSet<_>>();
+                    if !str_fields.is_empty() {
+                        self.struct_string_fields.insert(s.name.clone(), str_fields);
+                    }
                 }
                 Item::Impl(imp) if imp.trait_ref.is_none() => {
                     if imp.items.iter().any(|it| {
@@ -232,10 +282,19 @@ impl Codegen {
         self.line("use flowrust_runtime::prelude::*;");
         self.line("use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, Database, DatabaseConnection, EntityTrait, QueryFilter, Set};");
         self.line("use serde::{Deserialize, Serialize};");
+
+        let mut seen_uses = std::collections::BTreeSet::new();
+        for item in &program.items {
+            if let Item::Use(path) = &item.node
+                && seen_uses.insert(path.clone())
+            {
+                self.line(&format!("use {path};"));
+            }
+        }
         self.out.push('\n');
 
         for item in &program.items {
-            if !matches!(&item.node, Item::Test(_)) {
+            if !matches!(&item.node, Item::Test(_) | Item::Use(_)) {
                 self.emit_item(&item.node)?;
                 self.out.push('\n');
             }
@@ -276,7 +335,7 @@ impl Codegen {
 
     fn emit_item(&mut self, item: &Item) -> Result<(), CompileError> {
         match item {
-            Item::Import(_) | Item::Test(_) => Ok(()),
+            Item::Import(_) | Item::Use(_) | Item::Test(_) => Ok(()),
             Item::Entity(e) => self.emit_entity(e),
             Item::Struct(s) => self.emit_struct(s),
             Item::Enum(e) => self.emit_enum(e),
@@ -543,6 +602,22 @@ impl Codegen {
 
         self.out.push('\n');
         self.line("impl ActiveModelBehavior for ActiveModel {}");
+        self.out.push('\n');
+        self.line("impl Entity {");
+        self.indent += 1;
+        self.line("pub async fn get_or_404(db: &sea_orm::DatabaseConnection, id: i64) -> Result<Model, flowrust_runtime::error::ApiError> {");
+        self.indent += 1;
+        self.line("Self::find_by_id(id)");
+        self.line("    .one(db)");
+        self.line("    .await?");
+        self.line(&format!(
+            "    .ok_or_else(|| flowrust_runtime::error::ApiError::not_found(\"{} not found\"))",
+            entity.name
+        ));
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
         self.indent -= 1;
         self.line("}");
 
@@ -758,10 +833,18 @@ impl Codegen {
             }
         }
 
+        let prev_ret_str = self.current_fn_returns_str;
+        self.current_fn_returns_str = f
+            .sig
+            .return_type
+            .as_ref()
+            .is_some_and(|t| self.emit_type(&t.node) == "String");
+
         for stmt in &f.body {
             self.emit_stmt(&stmt.node)?;
         }
 
+        self.current_fn_returns_str = prev_ret_str;
         self.indent -= 1;
         self.line("}");
         Ok(())
@@ -792,6 +875,41 @@ impl Codegen {
                 (false, false) => "self".to_string(),
             },
             Param::Typed { pattern, ty } => {
+                if let ParamPattern::Ident { name, by_ref, mutable } = pattern
+                    && let TypeExpr::Named { path, generics } = &ty.node
+                    && path.len() == 1
+                {
+                    let binding = match (*by_ref, *mutable) {
+                        (true, false) => format!("ref {name}"),
+                        (false, true) => format!("mut {name}"),
+                        _ => name.clone(),
+                    };
+                    match path[0].as_str() {
+                        "AppState" if generics.is_empty() => {
+                            let ref_bind = if !*by_ref && !*mutable {
+                                format!("ref {name}")
+                            } else {
+                                binding
+                            };
+                            return format!("State({ref_bind}): State<AppState>");
+                        }
+                        "Path" if generics.len() == 1 => {
+                            let inner = self.emit_type(&generics[0].node);
+                            return format!("Path({binding}): Path<{inner}>");
+                        }
+                        "Query" if generics.len() == 1 => {
+                            let inner = self.emit_type(&generics[0].node);
+                            return format!(
+                                "axum::extract::Query({binding}): axum::extract::Query<{inner}>"
+                            );
+                        }
+                        "Validated" | "ValidatedJson" if generics.len() == 1 => {
+                            let inner = self.emit_type(&generics[0].node);
+                            return format!("ValidatedJson({binding}): ValidatedJson<{inner}>");
+                        }
+                        _ => {}
+                    }
+                }
                 let (pat_str, is_ref, is_mut) = self.emit_param_pattern(pattern);
                 let mut ty_str = self.emit_type(&ty.node);
                 if matches!(pattern, ParamPattern::Ident { .. }) {
@@ -843,12 +961,17 @@ impl Codegen {
             TypeExpr::Named { path, generics } => {
                 let base = if path.len() == 1 {
                     match path[0].as_str() {
-                        "int" => "i64".to_string(),
-                        "float" => "f64".to_string(),
-                        "str" => "String".to_string(),
+                        "int" | "long" => "i64".to_string(),
+                        "float" | "double" | "decimal" | "number" => "f64".to_string(),
+                        "str" | "string" => "String".to_string(),
+                        "byte" => "u8".to_string(),
+                        "void" => "()".to_string(),
                         "bool" => "bool".to_string(),
-                        "list" => "Vec".to_string(),
-                        "map" => "HashMap".to_string(),
+                        "list" | "List" | "Array" => "Vec".to_string(),
+                        "map" | "Map" | "Dict" | "Dictionary" => "HashMap".to_string(),
+                        "DateTime" if generics.is_empty() => "DateTime<Utc>".to_string(),
+                        "Guid" | "Uuid" if generics.is_empty() => "Uuid".to_string(),
+                        "Validated" if !generics.is_empty() => "ValidatedJson".to_string(),
                         "Query" if !generics.is_empty() => "axum::extract::Query".to_string(),
                         other => other.to_string(),
                     }
@@ -878,16 +1001,23 @@ impl Codegen {
                 value,
             } => {
                 let mut_kw = if *mutable { "mut " } else { "" };
-                let ty_ann = ty
+                let emitted_ty = ty.as_ref().map(|t| self.emit_type(&t.node));
+                let ty_ann = emitted_ty
                     .as_ref()
-                    .map(|t| format!(": {}", self.emit_type(&t.node)))
+                    .map(|t| format!(": {t}"))
                     .unwrap_or_default();
-                let val = self.emit_expr(&value.node)?;
+                let mut val = self.emit_expr(&value.node)?;
+                if emitted_ty.as_deref() == Some("String") && matches!(value.node, Expr::Str(_)) {
+                    val = format!("{val}.to_string()");
+                }
                 self.line(&format!("let {mut_kw}{name}{ty_ann} = {val};"));
             }
             Stmt::Return(expr) => match expr {
                 Some(e) => {
-                    let val = self.emit_expr(&e.node)?;
+                    let mut val = self.emit_expr(&e.node)?;
+                    if self.current_fn_returns_str && matches!(e.node, Expr::Str(_)) {
+                        val = format!("{val}.to_string()");
+                    }
                     self.line(&format!("return {val};"));
                 }
                 None => self.line("return;"),
@@ -1013,11 +1143,14 @@ impl Codegen {
             }
             Expr::Call { callee, args } => {
                 let c = self.emit_expr(&callee.node)?;
-                let a = args
+                let mut emitted_args = args
                     .iter()
                     .map(|arg| self.emit_expr(&arg.node))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .join(", ");
+                    .collect::<Result<Vec<_>, _>>()?;
+                if c == "paginate_select" && emitted_args.len() >= 2 && is_arc_db_expr(&emitted_args[1]) {
+                    emitted_args[1] = format!("{}.as_ref()", emitted_args[1]);
+                }
+                let a = emitted_args.join(", ");
                 if c == "assert" || c == "assert_eq" {
                     format!("{c}!({a})")
                 } else {
@@ -1030,11 +1163,17 @@ impl Codegen {
                 args,
             } => {
                 let r = self.emit_expr(&receiver.node)?;
-                let a = args
+                let mut emitted_args = args
                     .iter()
                     .map(|arg| self.emit_expr(&arg.node))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .join(", ");
+                    .collect::<Result<Vec<_>, _>>()?;
+                if is_seaorm_db_method(method)
+                    && !emitted_args.is_empty()
+                    && is_arc_db_expr(&emitted_args[0])
+                {
+                    emitted_args[0] = format!("{}.as_ref()", emitted_args[0]);
+                }
+                let a = emitted_args.join(", ");
                 let sep = if is_static_type_or_path(&receiver.node) { "::" } else { "." };
                 format!("{r}{sep}{method}({a})")
             }
@@ -1050,13 +1189,29 @@ impl Codegen {
                 fields,
                 spread,
             } => {
+                let struct_name = path.last().map(String::as_str).unwrap_or("");
+                let is_active_model = struct_name.ends_with("ActiveModel");
+                let str_fields = self.struct_string_fields.get(struct_name).cloned();
                 let mut parts = Vec::new();
                 for f in fields {
-                    let v = self.emit_expr(&f.value.node)?;
+                    let mut v = self.emit_expr(&f.value.node)?;
+                    if matches!(f.value.node, Expr::Str(_))
+                        && str_fields.as_ref().is_some_and(|sf| sf.contains(&f.name))
+                    {
+                        v = format!("{v}.to_string()");
+                    }
+                    if is_active_model && !is_active_value_expr(&v) {
+                        if matches!(f.value.node, Expr::Str(_)) {
+                            v = format!("{v}.to_string()");
+                        }
+                        v = format!("Set({v})");
+                    }
                     parts.push(format!("{}: {v}", f.name));
                 }
                 if let Some(sp) = spread {
                     parts.push(format!("..{}", self.emit_expr(&sp.node)?));
+                } else if is_active_model {
+                    parts.push("..Default::default()".to_string());
                 }
                 format!("{} {{ {} }}", path.join("::"), parts.join(", "))
             }
@@ -1290,9 +1445,10 @@ fn sql_type_for(ty: &TypeExpr) -> &'static str {
     match ty {
         TypeExpr::Named { path, generics } => match path.last().map(String::as_str) {
             Some("Option") => generics.first().map(|g| sql_type_for(&g.node)).unwrap_or("TEXT"),
-            Some("int") => "INTEGER",
-            Some("float") => "REAL",
+            Some("int" | "long" | "byte") => "INTEGER",
+            Some("float" | "double" | "decimal" | "number") => "REAL",
             Some("bool") => "BOOLEAN",
+            Some("DateTime") => "TIMESTAMP",
             _ => "TEXT",
         },
         _ => "TEXT",
@@ -1680,4 +1836,150 @@ validator RegisterValidator for RegisterDto {
         assert!(rust.contains("if self.strict {"));
         assert!(rust.contains("__validator.rule_for(\"password\", &self.password).min_len(12);"));
     }
+
+    #[test]
+    fn emits_ergonomic_string_coercion_db_ref_and_active_model() {
+        let src = r#"
+struct NoteDto {
+    title: str
+}
+
+fn greet() -> str {
+    let s: str = "hola"
+    return "mundo"
+}
+
+async fn save_note(self_like: NoteDto) {
+    let dto = NoteDto { title: "nota" }
+    let m = NoteActiveModel { title: dto.title }
+    let _ = m.insert(self.db).await
+    let _ = paginate_select(Note.find(), state.db, ref q).await
+}
+"#;
+        let rust = compile_to_rust(src).unwrap();
+        assert!(rust.contains("let s: String = \"hola\".to_string();"));
+        assert!(rust.contains("return \"mundo\".to_string();"));
+        assert!(rust.contains("NoteDto { title: \"nota\".to_string() }"));
+        assert!(rust.contains("NoteActiveModel { title: Set(dto.title), ..Default::default() }"));
+        assert!(rust.contains("m.insert(self.db.as_ref()).await"));
+        assert!(rust.contains("paginate_select(Note::find(), state.db.as_ref(), &q).await"));
+    }
+
+    #[test]
+    fn wires_jobs_and_redis_realtime_into_app_state_when_enabled() {
+        let src = r#"
+@group("/api/v1")
+mod ping_routes {
+    @get("/ping")
+    async fn ping() -> Result[StatusCode, ApiError] {
+        return Ok(StatusCode.OK)
+    }
+}
+"#;
+        let program = crate::parse_source(src).unwrap();
+        let cfg = super::CodegenConfig {
+            enable_jobs: true,
+            enable_redis_realtime: true,
+        };
+        let rust = super::generate_executable_rust_with_config(&program, &cfg).unwrap();
+        assert!(rust.contains("pub jobs: DatabaseJobStore,"));
+        assert!(rust.contains("pub realtime: RealtimeHub,"));
+        assert!(rust.contains("jobs.ensure_table().await?;"));
+        assert!(rust.contains("RedisRealtimeBackend::connect(r_url, &cfg.realtime_channel, 64)?"));
+    }
+
+    #[test]
+    fn emits_deduplicated_rust_use_statements_from_fr() {
+        let src = r#"
+use reqwest.Client
+use chrono.{DateTime, Utc}
+use reqwest::Client
+
+fn ping() -> str {
+    return "ok"
+}
+"#;
+        let rust = compile_to_rust(src).unwrap();
+        assert!(rust.contains("use reqwest::Client;"));
+        assert!(rust.contains("use chrono::{DateTime, Utc};"));
+        assert_eq!(rust.matches("use reqwest::Client;").count(), 1);
+    }
+
+    #[test]
+    fn emits_modern_colon_return_common_types_short_extractors_and_get_or_404() {
+        let src = r#"
+@table("items")
+entity Item {
+    @primary_key
+    id: long
+    name: string
+    price: double
+    flags: byte
+    created_at: DateTime
+    external_id: Guid
+}
+
+struct CreateItemDto {
+    name: string
+    tags: List[string]
+    meta: Dictionary[string, string]
+}
+
+fn log_msg(msg: string): void {
+    let _x = msg
+}
+
+@group("/api/v1/items")
+mod items_routes {
+    @post("/{id}")
+    async fn update_item(
+        state: AppState,
+        id: Path[long],
+        dto: Validated[CreateItemDto]
+    ): ApiResult[ItemModel] {
+        let found = Item.get_or_404(state.db, id).await?
+        return ok(found)
+    }
+}
+"#;
+        let rust = compile_to_rust(src).unwrap();
+        assert!(rust.contains("pub id: i64,"));
+        assert!(rust.contains("pub name: String,"));
+        assert!(rust.contains("pub price: f64,"));
+        assert!(rust.contains("pub flags: u8,"));
+        assert!(rust.contains("pub created_at: DateTime<Utc>,"));
+        assert!(rust.contains("pub external_id: Uuid,"));
+        assert!(rust.contains("pub tags: Vec<String>,"));
+        assert!(rust.contains("pub meta: HashMap<String, String>,"));
+        assert!(rust.contains("fn log_msg(msg: String) -> ()"));
+        assert!(rust.contains("State(ref state): State<AppState>"));
+        assert!(rust.contains("Path(id): Path<i64>"));
+        assert!(rust.contains("ValidatedJson(dto): ValidatedJson<CreateItemDto>"));
+        assert!(rust.contains("-> ApiResult<ItemModel>"));
+        assert!(rust.contains("pub async fn get_or_404("));
+        assert!(rust.contains("Item::get_or_404(state.db.as_ref(), id).await?"));
+        let program = crate::parse_source(src).unwrap();
+        let steps = super::generate_migration_steps(&program);
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0].1.contains("id INTEGER PRIMARY KEY"));
+        assert!(steps[0].1.contains("price REAL NOT NULL"));
+        assert!(steps[0].1.contains("flags INTEGER NOT NULL"));
+        assert!(steps[0].1.contains("created_at TIMESTAMP NOT NULL"));
+        assert!(steps[0].1.contains("external_id TEXT NOT NULL"));
+    }
+}
+
+fn is_seaorm_db_method(method: &str) -> bool {
+    matches!(
+        method,
+        "insert" | "update" | "delete" | "save" | "all" | "one" | "exec" | "count" | "paginate" | "get_or_404"
+    )
+}
+
+fn is_arc_db_expr(expr: &str) -> bool {
+    expr == "self.db" || expr == "state.db"
+}
+
+fn is_active_value_expr(expr: &str) -> bool {
+    expr.starts_with("Set(") || expr.starts_with("Unchanged(") || expr == "NotSet"
 }

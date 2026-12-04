@@ -1,8 +1,8 @@
 struct RegisterDto {
     @email
-    email: str
+    email: string
     @min_len(8)
-    password: str
+    password: string
 }
 
 validator RegisterValidator for RegisterDto {

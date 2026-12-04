@@ -4,7 +4,8 @@ use std::io::{self, BufRead, BufReader, Write};
 
 use serde_json::{Value, json};
 use server::{
-    LspState, compute_completions, compute_diagnostics, compute_formatting_edits, compute_hover,
+    LspState, compute_completions_with_state, compute_definition, compute_diagnostics_for_uri,
+    compute_formatting_edits, compute_hover_with_state, compute_rename, uri_to_path,
 };
 
 fn main() {
@@ -20,6 +21,9 @@ fn main() {
 
         match method {
             "initialize" => {
+                if let Some(root_uri) = msg.pointer("/params/rootUri").and_then(Value::as_str) {
+                    state.root_dir = uri_to_path(root_uri);
+                }
                 if let Some(req_id) = id {
                     let resp = json!({
                         "jsonrpc": "2.0",
@@ -29,11 +33,13 @@ fn main() {
                                 "textDocumentSync": 1,
                                 "completionProvider": { "triggerCharacters": ["@", "."] },
                                 "hoverProvider": true,
+                                "definitionProvider": true,
+                                "renameProvider": true,
                                 "documentFormattingProvider": true
                             },
                             "serverInfo": {
                                 "name": "flowrust-lsp",
-                                "version": "0.1.0"
+                                "version": "0.2.0"
                             }
                         }
                     });
@@ -58,7 +64,7 @@ fn main() {
                     )
                 {
                     state.documents.insert(uri.to_string(), text.to_string());
-                    publish_diags(&mut writer, uri, text);
+                    publish_diags(&state, &mut writer, uri, text);
                 }
             }
             "textDocument/didChange" => {
@@ -75,7 +81,7 @@ fn main() {
                         .and_then(Value::as_str)
                 {
                     state.documents.insert(uri.to_string(), text.to_string());
-                    publish_diags(&mut writer, uri, text);
+                    publish_diags(&state, &mut writer, uri, text);
                 }
             }
             "textDocument/completion" => {
@@ -85,7 +91,7 @@ fn main() {
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
-                    let items = compute_completions(text);
+                    let items = compute_completions_with_state(&state, uri, text);
                     let _ = write_lsp_message(
                         &mut writer,
                         &json!({ "jsonrpc": "2.0", "id": req_id, "result": items }),
@@ -107,7 +113,58 @@ fn main() {
                         .and_then(Value::as_u64)
                         .unwrap_or(0) as usize;
                     let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
-                    let result = compute_hover(text, line, ch).unwrap_or(Value::Null);
+                    let result =
+                        compute_hover_with_state(&state, uri, text, line, ch).unwrap_or(Value::Null);
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": result }),
+                    );
+                }
+            }
+            "textDocument/definition" => {
+                if let Some(req_id) = id {
+                    let uri = msg
+                        .pointer("/params/textDocument/uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let line = msg
+                        .pointer("/params/position/line")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let ch = msg
+                        .pointer("/params/position/character")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
+                    let result =
+                        compute_definition(&state, uri, text, line, ch).unwrap_or(Value::Null);
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": result }),
+                    );
+                }
+            }
+            "textDocument/rename" => {
+                if let Some(req_id) = id {
+                    let uri = msg
+                        .pointer("/params/textDocument/uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let line = msg
+                        .pointer("/params/position/line")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let ch = msg
+                        .pointer("/params/position/character")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let new_name = msg
+                        .pointer("/params/newName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
+                    let result = compute_rename(&state, uri, text, line, ch, new_name)
+                        .unwrap_or(Value::Null);
                     let _ = write_lsp_message(
                         &mut writer,
                         &json!({ "jsonrpc": "2.0", "id": req_id, "result": result }),
@@ -140,8 +197,8 @@ fn main() {
     }
 }
 
-fn publish_diags<W: Write>(writer: &mut W, uri: &str, text: &str) {
-    let diags = compute_diagnostics(text);
+fn publish_diags<W: Write>(state: &LspState, writer: &mut W, uri: &str, text: &str) {
+    let diags = compute_diagnostics_for_uri(state, uri, text);
     let notif = json!({
         "jsonrpc": "2.0",
         "method": "textDocument/publishDiagnostics",

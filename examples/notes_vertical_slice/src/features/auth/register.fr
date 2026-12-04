@@ -2,20 +2,19 @@
 mod auth_register_route {
     @post("/register")
     async fn register(
-    State(ref state): State[AppState],
-    ValidatedJson(dto): ValidatedJson[RegisterDto]
-    ) -> Result[(StatusCode, Json[AuthResponseDto]), ApiError] {
+        state: AppState,
+        dto: Validated[RegisterDto]
+    ): ApiCreated[AuthResponseDto] {
         let hashed = hash_password(ref dto.password)?
         let model = UserActiveModel {
-            email: Set(dto.email),
-            password_hash: Set(hashed),
-            ..Default.default()
+            email: dto.email,
+            password_hash: hashed,
         }
-        let saved = model.insert(state.db.as_ref()).await?
+        let saved = model.insert(state.db).await?
         let token = issue_token(ref state.jwt, saved.id.to_string(), ["member".to_string()])?
-        return Ok((StatusCode.CREATED, Json(AuthResponseDto {
+        return created(AuthResponseDto {
             access_token: token,
-            token_type: "Bearer".to_string(),
-        })))
+            token_type: "Bearer",
+        })
     }
 }

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FlowRust — APIs Web Expresivas Compiladas a Rust Nativo</title>
+  <title>FlowRust v1.0 — APIs Web Expresivas Compiladas a Rust Nativo</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="alternate" type="text/plain" title="LLMs Documentation (llms.txt)" href="llms.txt" />
   <link rel="alternate" type="text/plain" title="LLMs Full Documentation (llms-full.txt)" href="llms-full.txt" />
@@ -13,13 +13,15 @@
     <div class="container nav-inner">
       <a href="index.html" class="brand">
         <img src="assets/logo.png" alt="FlowRust" class="brand-logo" />
-        <span class="brand-badge">.fr → .rs</span>
+        <span class="brand-badge">v1.0</span>
       </a>
-      <nav class="nav-links">
+      <button id="nav-toggle" class="icon-btn mobile-only" type="button" aria-label="Abrir menú" aria-expanded="false">☰</button>
+      <nav id="nav-links" class="nav-links">
         <a href="#comparator">Ejemplos</a>
-        <a href="#architecture">Arquitectura</a>
-        <a href="#mapping">Mapeo de Tipos</a>
-        <a href="docs.html">Documentación</a>
+        <a href="#architecture">Pilares</a>
+        <a href="#mapping">Tipos .fr</a>
+        <a href="#quickstart">CLI</a>
+        <a href="docs.html" class="nav-cta">Documentación</a>
         <a href="llms.txt">llms.txt</a>
       </nav>
     </div>
@@ -28,29 +30,32 @@
   <main class="container">
     <section class="hero">
       <img src="assets/logo.png" alt="FlowRust Logo" class="hero-logo" />
-      <div class="pill">Axum · SeaORM · Tokio · JWT · Argon2</div>
-      <h1>APIs web expresivas y claras, compiladas a <span>Rust nativo</span>.</h1>
+      <div class="pill">v1.0 · Axum · SeaORM · Tokio · Redis · FluentValidation · JWT</div>
+      <h1>APIs web expresivas y modernas, compiladas a <span>Rust nativo</span>.</h1>
       <p>
-        Escribe entidades, DTOs validados, rutas protegidas y lógica de negocio con bloques <code>{ }</code>,
-        sin indentación obligatoria ni punto y coma. FlowRust transpila a código Rust idiomático y seguro en memoria.
+        Escribe entidades, DTOs validados, rutas con extractores cortos, tipos familiares (<code>string</code>, <code>long</code>, <code>List[T]</code>, <code>DateTime</code>, <code>Guid</code>)
+        y usa cualquier crate de <code>crates.io</code> sin punto y coma ni ceremonia.
       </p>
       <div class="cta-row">
-        <a href="docs.html" class="btn btn-primary">Explorar Documentación</a>
-        <a href="#comparator" class="btn">Ver .fr → Rust</a>
+        <a href="docs.html" class="btn btn-primary">Explorar Documentación (25 Specs)</a>
+        <a href="#comparator" class="btn">Comparador .fr → Rust</a>
         <a href="llms.txt" class="btn">llms.txt (para IA)</a>
       </div>
     </section>
 
     <section id="comparator" class="section">
       <h2 class="section-title">De FlowRust a Rust Idiomático</h2>
-      <p class="section-sub">Selecciona un patrón para comparar el contrato <code>.fr</code> frente al código Rust generado.</p>
+      <p class="section-sub">Selecciona un patrón para comparar la sintaxis <code>.fr</code> frente al código Rust generado.</p>
 
-      <div class="tabs">
-        <button class="tab-btn active" data-tab="entity">Entity SeaORM</button>
-        <button class="tab-btn" data-tab="validation">DTO + validate()</button>
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="modern">Sintaxis Moderna (: + Tipos)</button>
+        <button class="tab-btn" data-tab="entity">Entity SeaORM</button>
         <button class="tab-btn" data-tab="fluent">FluentValidation</button>
-        <button class="tab-btn" data-tab="mediator">Mediator Command</button>
+        <button class="tab-btn" data-tab="crates">Crates Externos (use)</button>
+        <button class="tab-btn" data-tab="cloud">Cloud (Jobs + Redis)</button>
+        <button class="tab-btn" data-tab="mediator">Mediator CQRS</button>
         <button class="tab-btn" data-tab="security">JWT + @require_role</button>
+        <button class="tab-btn" data-tab="validation">DTO + validate()</button>
         <button class="tab-btn" data-tab="enum_match">Enum + Match</button>
       </div>
 
@@ -67,7 +72,7 @@
         </div>
         <div class="code-card card-rs">
           <div class="code-header">
-            <span>generated/src/main.rs</span>
+            <span>.flowrust/generated/src/main.rs</span>
             <div class="code-header-right">
               <span class="tag-rs">Rust</span>
               <button id="copy-rs" class="copy-btn" type="button">Copiar</button>
@@ -80,74 +85,107 @@
 
     <section id="architecture" class="section">
       <h2 class="section-title">Pilares del Framework</h2>
-      <p class="section-sub">Diseñado desde el día uno para APIs en producción sobre el ecosistema Rust.</p>
+      <p class="section-sub">25 fases completadas para construir APIs en producción sobre el ecosistema Rust.</p>
       <div class="cards">
         <article class="card">
-          <span class="card-badge">Lenguaje</span>
-          <h3>Sintaxis Pragmática</h3>
-          <p>Bloques <code>{ }</code>, <code>and</code>/<code>or</code>/<code>not</code>, <code>f"..."</code>, préstamos explícitos <code>ref</code>/<code>mut</code> y tipado estático en contratos.</p>
+          <span class="card-badge">Sintaxis &amp; Tipos</span>
+          <h3>Ergonomía Moderna</h3>
+          <p>Retornos con <code>:</code> o <code>-&gt;</code>, tipos estándar (<code>string</code>, <code>long</code>, <code>double</code>, <code>List[T]</code>, <code>DateTime</code>, <code>Guid</code>), coerción automática de literales y <code>*ActiveModel</code> sin ruido.</p>
         </article>
         <article class="card">
           <span class="card-badge">Persistencia</span>
-          <h3>ORM estilo SeaORM</h3>
-          <p>Entidades declarativas con <code>@table</code>, <code>@primary_key</code>, <code>@has_many</code>, <code>@belongs_to</code> y migraciones automáticas.</p>
+          <h3>ORM SeaORM + Helpers</h3>
+          <p>Entidades con <code>@table</code>, <code>@has_many</code>, <code>@belongs_to</code>, <code>get_or_404</code> generado, paginación <code>Page.map</code>, transacciones <code>run_in_tx</code> y migraciones <code>up/down</code>.</p>
         </article>
         <article class="card">
-          <span class="card-badge">Contratos HTTP</span>
-          <h3>DTOs &amp; ApiError</h3>
-          <p>Validación declarativa (<code>@min_len</code>, <code>@email</code>, <code>@range</code>) + <code>validate()</code> y respuestas JSON consistentes.</p>
+          <span class="card-badge">Validación</span>
+          <h3>FluentValidation Nativo</h3>
+          <p>Bloques <code>validator ... for ...</code> con <code>rule_for</code>, <code>when</code>/<code>unless</code>, <code>must</code> y acumulación de errores en <code>422</code> junto a <code>Validated[T]</code> y <code>ApiError</code>.</p>
         </article>
         <article class="card">
-          <span class="card-badge">Producción</span>
-          <h3>Seguridad &amp; Middlewares</h3>
-          <p><code>AuthUser</code> (JWT), <code>@require_role(...)</code>, <code>Argon2</code>, <code>RateLimiter</code>, CORS y <code>x-request-id</code> integrados.</p>
+          <span class="card-badge">Seguridad &amp; OpenAPI</span>
+          <h3>Auth, Middlewares &amp; Docs</h3>
+          <p><code>AuthUser</code> (JWT), <code>@require_role(...)</code>, <code>Argon2id</code>, <code>RateLimiter</code>, CORS, <code>/health/*</code> y generación automática de <code>OpenAPI 3.1</code> + Scalar/Swagger UI.</p>
+        </article>
+        <article class="card">
+          <span class="card-badge">Compilador &amp; IDE</span>
+          <h3>LSP Multi-archivo &amp; Typecheck</h3>
+          <p>Typechecker profundo (<code>let</code>, <code>return</code>, campos, aridad, <code>match</code>), Source Maps <code>rustc → .fr</code>, <code>flowrust-lsp</code> con <code>F12</code> / <code>F2</code> y extensión VS Code (<code>.vsix</code>).</p>
+        </article>
+        <article class="card">
+          <span class="card-badge">Cloud &amp; Crates</span>
+          <h3>Ecosistema Sin Límites</h3>
+          <p>Usa cualquier crate de <code>crates.io</code> vía <code>[dependencies]</code> + <code>use</code>, <code>DatabaseJobStore</code> persistente, <code>RedisRealtimeBackend</code> bidireccional, <code>dockerize</code> y CI/CD.</p>
         </article>
       </div>
     </section>
 
     <section id="mapping" class="section">
       <h2 class="section-title">Mapeo Rápido .fr → Rust</h2>
-      <p class="section-sub">Contratos explícitos en FlowRust con traducción directa y predecible a Rust.</p>
-      <table class="mapping-table">
-        <thead>
-          <tr>
-            <th>FlowRust (<code>.fr</code>)</th>
-            <th>Rust generado (<code>.rs</code>)</th>
-            <th>Propósito</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><code>int</code> / <code>float</code> / <code>str</code> / <code>bool</code></td>
-            <td><code>i64</code> / <code>f64</code> / <code>String</code> / <code>bool</code></td>
-            <td>Primitivos alineados con SQL y JSON</td>
-          </tr>
-          <tr>
-            <td><code>list[T]</code> / <code>map[K, V]</code></td>
-            <td><code>Vec&lt;T&gt;</code> / <code>HashMap&lt;K, V&gt;</code></td>
-            <td>Colecciones estándar sin ruido de sintaxis</td>
-          </tr>
-          <tr>
-            <td><code>ref x: str</code> / <code>mut x: T</code></td>
-            <td><code>x: &amp;str</code> / <code>x: &amp;mut T</code></td>
-            <td>Préstamos y mutabilidad explícitos</td>
-          </tr>
-          <tr>
-            <td><code>@min_len</code>, <code>@email</code> + <code>validate()</code></td>
-            <td><code>impl Validatable for Dto</code></td>
-            <td>Validación automática vía <code>ValidatedJson</code></td>
-          </tr>
-          <tr>
-            <td><code>@require_role("admin")</code></td>
-            <td><code>require_role(&amp;auth, "admin")?;</code></td>
-            <td>Guard de autorización 401/403 con <code>ApiError</code></td>
-          </tr>
-        </tbody>
-      </table>
+      <p class="section-sub">Contratos explícitos con tipos familiares y traducción directa y predecible a Rust.</p>
+      <div class="table-wrap">
+        <table class="mapping-table">
+          <thead>
+            <tr>
+              <th>FlowRust (<code>.fr</code>)</th>
+              <th>Rust generado (<code>.rs</code>)</th>
+              <th>Propósito</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>int</code> / <code>long</code> / <code>byte</code></td>
+              <td><code>i64</code> / <code>i64</code> / <code>u8</code></td>
+              <td>Enteros alineados con SQL y JSON</td>
+            </tr>
+            <tr>
+              <td><code>float</code> / <code>double</code> / <code>decimal</code> / <code>number</code></td>
+              <td><code>f64</code></td>
+              <td>Flotantes de 64 bits</td>
+            </tr>
+            <tr>
+              <td><code>str</code> / <code>string</code> / <code>bool</code> / <code>void</code></td>
+              <td><code>String</code> / <code>bool</code> / <code>()</code></td>
+              <td>Cadenas (coerción automática), booleanos y unidad</td>
+            </tr>
+            <tr>
+              <td><code>list[T]</code> / <code>List[T]</code> / <code>Array[T]</code></td>
+              <td><code>Vec&lt;T&gt;</code></td>
+              <td>Listas dinámicas</td>
+            </tr>
+            <tr>
+              <td><code>map[K, V]</code> / <code>Dictionary[K, V]</code></td>
+              <td><code>HashMap&lt;K, V&gt;</code></td>
+              <td>Diccionarios hash estándar</td>
+            </tr>
+            <tr>
+              <td><code>DateTime</code> / <code>Guid</code></td>
+              <td><code>DateTime&lt;Utc&gt;</code> / <code>Uuid</code></td>
+              <td>Fechas UTC e identificadores UUID v4</td>
+            </tr>
+            <tr>
+              <td><code>state: AppState</code> / <code>id: Path[T]</code> / <code>dto: Validated[T]</code></td>
+              <td><code>State(ref state)</code> / <code>Path(id)</code> / <code>ValidatedJson(dto)</code></td>
+              <td>Extractores Axum cortos en handlers</td>
+            </tr>
+            <tr>
+              <td><code>fn f(...): ApiResult[T]</code> + <code>ok(...)</code> / <code>created(...)</code></td>
+              <td><code>fn f(...) -&gt; ApiResult&lt;T&gt;</code></td>
+              <td>Retornos modernos estilo TypeScript/Kotlin</td>
+            </tr>
+            <tr>
+              <td><code>use reqwest.Client</code> + <code>[dependencies]</code></td>
+              <td><code>use reqwest::Client;</code> en <code>Cargo.toml</code></td>
+              <td>Interoperabilidad con cualquier crate de <code>crates.io</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
-    <section class="section">
+    <section id="quickstart" class="section">
       <h2 class="section-title">CLI en Segundos</h2>
+      <p class="section-sub">Todo el ciclo de vida desde la terminal con <code>flowrust</code>.</p>
       <div class="code-card">
         <div class="code-header">
           <span>PowerShell / Terminal</span>
@@ -156,15 +194,16 @@
             <button id="copy-cli" class="copy-btn" type="button">Copiar</button>
           </div>
         </div>
-        <pre id="code-cli"># Crear, desarrollar con recarga, formatear, verificar, testear, migrar, compilar, dockerizar y docs
+        <pre id="code-cli"># Crear proyecto Vertical Slice, ejecutar con hot-reload, formatear, verificar y testear
 flowrust new mi_api --template vertical-slice
-flowrust dev mi_api/src/main.fr
-flowrust fmt mi_api/src/main.fr
-flowrust check mi_api/src/main.fr
-flowrust test mi_api/src/main.fr
-flowrust migrate up mi_api/src/main.fr
-flowrust build mi_api/src/main.fr
-flowrust dockerize mi_api
+cd mi_api
+flowrust dev src/main.fr
+flowrust fmt src/main.fr
+flowrust check src/main.fr
+flowrust test src/main.fr
+flowrust migrate up src/main.fr
+flowrust build src/main.fr
+flowrust dockerize .
 flowrust docs</pre>
       </div>
     </section>
@@ -172,7 +211,7 @@ flowrust docs</pre>
     <section id="llms" class="section">
       <h2 class="section-title">Para Modelos de IA (<code>llms.txt</code>)</h2>
       <p class="section-sub">
-        Archivos en texto plano optimizados para LLMs con la arquitectura interna de cada crate del framework, sintaxis <code>.fr</code> y todas las especificaciones oficiales.
+        Archivos en texto plano optimizados para LLMs con la arquitectura interna de cada crate del framework, 19 bloques de ejemplo y las 25 especificaciones oficiales.
       </p>
       <div class="cta-row">
         <a href="llms.txt" class="btn btn-primary">Abrir llms.txt</a>
@@ -183,7 +222,7 @@ flowrust docs</pre>
 
   <footer class="footer">
     <div class="container">
-      FlowRust Framework — Documentación generada directamente desde <code>specs/*.md</code>.
+      FlowRust v1.0 — Documentación generada desde <code>specs/*.md</code> mediante <code>flowrust docs</code>.
     </div>
   </footer>
 

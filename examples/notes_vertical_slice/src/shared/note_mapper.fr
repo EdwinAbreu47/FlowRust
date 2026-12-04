@@ -1,4 +1,4 @@
-fn to_note_response(n: NoteModel) -> NoteResponseDto {
+fn to_note_response(n: NoteModel): NoteResponseDto {
     return NoteResponseDto {
         id: n.id,
         title: n.title,

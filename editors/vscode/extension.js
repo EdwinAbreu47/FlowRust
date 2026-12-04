@@ -174,6 +174,41 @@ function activate(context) {
         return new vscode.Hover(new vscode.MarkdownString(res.contents.value || ''));
       },
     }),
+    vscode.languages.registerDefinitionProvider('flowrust', {
+      async provideDefinition(doc, pos) {
+        const res = await client.request('textDocument/definition', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!res || !res.uri || !res.range) return null;
+        return new vscode.Location(
+          vscode.Uri.parse(res.uri),
+          new vscode.Range(res.range.start.line, res.range.start.character, res.range.end.line, res.range.end.character)
+        );
+      },
+    }),
+    vscode.languages.registerRenameProvider('flowrust', {
+      async provideRenameEdits(doc, pos, newName) {
+        const res = await client.request('textDocument/rename', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+          newName,
+        });
+        if (!res || !res.changes) return null;
+        const wsEdit = new vscode.WorkspaceEdit();
+        for (const [targetUri, edits] of Object.entries(res.changes)) {
+          const parsedUri = vscode.Uri.parse(targetUri);
+          const vsEdits = (edits || []).map((e) =>
+            vscode.TextEdit.replace(
+              new vscode.Range(e.range.start.line, e.range.start.character, e.range.end.line, e.range.end.character),
+              e.newText
+            )
+          );
+          wsEdit.set(parsedUri, vsEdits);
+        }
+        return wsEdit;
+      },
+    }),
     vscode.languages.registerDocumentFormattingEditProvider('flowrust', {
       provideDocumentFormattingEdits(doc) {
         return applyFormatting(client, doc);

@@ -28,7 +28,7 @@ enum TaskPriority {
     High,
 }
 
-fn priority_label(p: TaskPriority) -> str {
+fn priority_label(p: TaskPriority): string {
     let labels = ["baja", "media", "alta"]
     match p {
         TaskPriority.Low => return labels[0]

@@ -1,0 +1,5 @@
+bin/**
+*.vsix
+*.log
+.DS_Store
+Thumbs.db

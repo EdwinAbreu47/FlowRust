@@ -1,0 +1,11 @@
+struct CreateItemDto {
+    @min_len(3)
+    title: str
+}
+
+validator CreateItemValidator for CreateItemDto {
+    rule_for(title)
+        .not_empty()
+        .min_len(3)
+        .with_message("El título debe tener al menos 3 caracteres")
+}

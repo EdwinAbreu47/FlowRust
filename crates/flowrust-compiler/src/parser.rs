@@ -169,6 +169,44 @@ impl Parser {
                 self.eat_stmt_end()?;
                 Ok(Spanned::new(Item::Import(path), start_span.merge(tok.span)))
             }
+            TokenKind::Use => {
+                if !attrs.is_empty() {
+                    return Err(self.error_here("'use' no acepta atributos"));
+                }
+                self.advance();
+                let mut use_path = String::new();
+                let mut last_span = start_span;
+                while !matches!(
+                    self.peek_kind(),
+                    TokenKind::Newline | TokenKind::Semicolon | TokenKind::Eof
+                ) {
+                    let tok = self.peek().clone();
+                    last_span = tok.span;
+                    self.advance();
+                    match &tok.kind {
+                        TokenKind::Ident(s) => {
+                            if s == "as" {
+                                use_path.push_str(" as ");
+                            } else {
+                                use_path.push_str(s);
+                            }
+                        }
+                        TokenKind::Dot | TokenKind::ColonColon => use_path.push_str("::"),
+                        TokenKind::Star => use_path.push('*'),
+                        TokenKind::Comma => use_path.push_str(", "),
+                        TokenKind::LBrace => use_path.push('{'),
+                        TokenKind::RBrace => use_path.push('}'),
+                        _ => {
+                            return Err(self.error_here("Token inesperado en declaración 'use'"));
+                        }
+                    }
+                }
+                if use_path.is_empty() {
+                    return Err(self.error_here("Se esperaba una ruta de módulo tras 'use'"));
+                }
+                self.eat_stmt_end()?;
+                Ok(Spanned::new(Item::Use(use_path), start_span.merge(last_span)))
+            }
             TokenKind::Enum => {
                 let decl = self.parse_enum(attrs)?;
                 let span = start_span.merge(self.tokens[self.pos.saturating_sub(1)].span);
@@ -484,7 +522,7 @@ impl Parser {
         }
         self.expect(TokenKind::RParen, "Se esperaba ')' cerrando parámetros")?;
 
-        let return_type = if matches!(self.peek_kind(), TokenKind::Arrow) {
+        let return_type = if matches!(self.peek_kind(), TokenKind::Arrow | TokenKind::Colon) {
             self.advance();
             Some(self.parse_type()?)
         } else {

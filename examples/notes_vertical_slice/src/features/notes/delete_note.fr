@@ -4,19 +4,15 @@ mod delete_note_route {
     @require_role("admin", "member")
     async fn delete_note(
         auth: AuthUser,
-        State(ref state): State[AppState],
-        Path(id): Path[int]
-    ) -> Result[StatusCode, ApiError] {
+        state: AppState,
+        id: Path[long]
+    ): Result[StatusCode, ApiError] {
         let owner_id = auth.user_id()?
-        let existing = Note.find_by_id(id).one(state.db.as_ref()).await?
-        if existing.is_none() {
-            return Err(ApiError.not_found("Note not found"))
-        }
-        let note = existing.unwrap()
+        let note = Note.get_or_404(state.db, id).await?
         if note.owner_id != owner_id {
             return Err(ApiError.forbidden("You do not own this note"))
         }
-        Note.delete_by_id(id).exec(state.db.as_ref()).await?
-        return Ok(StatusCode.NO_CONTENT)
+        Note.delete_by_id(id).exec(state.db).await?
+        return no_content()
     }
 }

@@ -100,6 +100,179 @@ impl JobQueue {
     }
 }
 
+/// Estado persistente de un job en `_flowrust_jobs`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PersistedJobStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+}
+
+impl PersistedJobStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Registro persistido en base de datos para trabajos en segundo plano con reintentos.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PersistedJob {
+    pub id: String,
+    pub job_name: String,
+    pub payload_json: String,
+    pub status: String,
+    pub attempts: i32,
+    pub max_attempts: i32,
+    pub last_error: Option<String>,
+}
+
+/// Almacén persistente de trabajos sobre SeaORM (`_flowrust_jobs`).
+#[derive(Clone)]
+pub struct DatabaseJobStore {
+    db: Arc<sea_orm::DatabaseConnection>,
+}
+
+impl DatabaseJobStore {
+    pub fn new(db: Arc<sea_orm::DatabaseConnection>) -> Self {
+        Self { db }
+    }
+
+    pub async fn ensure_table(&self) -> Result<(), ApiError> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let sql = "CREATE TABLE IF NOT EXISTS _flowrust_jobs (
+            id VARCHAR(64) PRIMARY KEY,
+            job_name VARCHAR(128) NOT NULL,
+            payload_json TEXT NOT NULL,
+            status VARCHAR(32) NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3,
+            last_error TEXT,
+            created_at VARCHAR(64) NOT NULL
+        )";
+        self.db
+            .execute(Statement::from_string(backend, sql))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn enqueue(
+        &self,
+        job_name: &str,
+        payload_json: &str,
+        max_attempts: i32,
+    ) -> Result<String, ApiError> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = chrono::Utc::now().to_rfc3339();
+        let backend = self.db.get_database_backend();
+        let sql = "INSERT INTO _flowrust_jobs (id, job_name, payload_json, status, attempts, max_attempts, created_at) VALUES ($1, $2, $3, 'pending', 0, $4, $5)";
+        self.db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                sql,
+                vec![
+                    id.clone().into(),
+                    job_name.into(),
+                    payload_json.into(),
+                    max_attempts.max(1).into(),
+                    now.into(),
+                ],
+            ))
+            .await?;
+        Ok(id)
+    }
+
+    pub async fn claim_next(&self) -> Result<Option<PersistedJob>, ApiError> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let select_sql = "SELECT id, job_name, payload_json, status, attempts, max_attempts, last_error FROM _flowrust_jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1";
+        let Some(row) = self
+            .db
+            .query_one(Statement::from_string(backend, select_sql))
+            .await?
+        else {
+            return Ok(None);
+        };
+
+        let id: String = row.try_get("", "id")?;
+        let job_name: String = row.try_get("", "job_name")?;
+        let payload_json: String = row.try_get("", "payload_json")?;
+        let attempts: i32 = row.try_get("", "attempts")?;
+        let max_attempts: i32 = row.try_get("", "max_attempts")?;
+        let last_error: Option<String> = row.try_get("", "last_error").ok();
+
+        let next_attempts = attempts + 1;
+        let update_sql = "UPDATE _flowrust_jobs SET status = 'running', attempts = $1 WHERE id = $2";
+        self.db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                update_sql,
+                vec![next_attempts.into(), id.clone().into()],
+            ))
+            .await?;
+
+        Ok(Some(PersistedJob {
+            id,
+            job_name,
+            payload_json,
+            status: PersistedJobStatus::Running.as_str().to_string(),
+            attempts: next_attempts,
+            max_attempts,
+            last_error,
+        }))
+    }
+
+    pub async fn mark_completed(&self, id: &str) -> Result<(), ApiError> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let sql = "UPDATE _flowrust_jobs SET status = 'completed' WHERE id = $1";
+        self.db
+            .execute(Statement::from_sql_and_values(backend, sql, vec![id.into()]))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn mark_failed(&self, id: &str, error_msg: &str) -> Result<PersistedJobStatus, ApiError> {
+        use sea_orm::{ConnectionTrait, Statement};
+        let backend = self.db.get_database_backend();
+        let row = self
+            .db
+            .query_one(Statement::from_sql_and_values(
+                backend,
+                "SELECT attempts, max_attempts FROM _flowrust_jobs WHERE id = $1",
+                vec![id.into()],
+            ))
+            .await?;
+        let next_status = if let Some(r) = row {
+            let attempts: i32 = r.try_get("", "attempts")?;
+            let max_attempts: i32 = r.try_get("", "max_attempts")?;
+            if attempts < max_attempts {
+                PersistedJobStatus::Pending
+            } else {
+                PersistedJobStatus::Failed
+            }
+        } else {
+            PersistedJobStatus::Failed
+        };
+
+        self.db
+            .execute(Statement::from_sql_and_values(
+                backend,
+                "UPDATE _flowrust_jobs SET status = $1, last_error = $2 WHERE id = $3",
+                vec![next_status.as_str().into(), error_msg.into(), id.into()],
+            ))
+            .await?;
+        Ok(next_status)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +324,25 @@ mod tests {
 
         assert_eq!(counter.load(Ordering::Relaxed), 2);
         assert_eq!(queue.completed_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn database_job_store_persists_retries_and_completes() {
+        let db = Arc::new(sea_orm::Database::connect("sqlite::memory:").await.unwrap());
+        let store = DatabaseJobStore::new(db);
+        store.ensure_table().await.unwrap();
+
+        let id = store.enqueue("send_email", "{\"to\":\"a@b.com\"}", 2).await.unwrap();
+        let claimed1 = store.claim_next().await.unwrap().unwrap();
+        assert_eq!(claimed1.id, id);
+        assert_eq!(claimed1.attempts, 1);
+
+        let status1 = store.mark_failed(&id, "smtp timeout").await.unwrap();
+        assert_eq!(status1, PersistedJobStatus::Pending);
+
+        let claimed2 = store.claim_next().await.unwrap().unwrap();
+        assert_eq!(claimed2.attempts, 2);
+        store.mark_completed(&id).await.unwrap();
+        assert!(store.claim_next().await.unwrap().is_none());
     }
 }

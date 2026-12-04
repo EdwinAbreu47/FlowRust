@@ -1,22 +1,22 @@
 @table("users")
 entity User {
     @primary_key
-    id: int
+    id: long
     @unique
-    email: str
-    password_hash: str
+    email: string
+    password_hash: string
     @has_many(entity = "Note")
-    notes: list[Note]
+    notes: List[Note]
 }
 
 @table("notes")
 entity Note {
     @primary_key
-    id: int
-    title: str
-    content: str
+    id: long
+    title: string
+    content: string
     archived: bool
-    owner_id: int
+    owner_id: long
     @belongs_to(entity = "User", from = "owner_id", to = "id")
     owner: Option[User]
 }

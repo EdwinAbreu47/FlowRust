@@ -14,15 +14,15 @@ import "features/notes/update_note.fr"
 import "features/notes/delete_note.fr"
 
 test "notes vertical slice dtos validate email and min length" {
-    let bad_reg = RegisterDto { email: "invalid".to_string(), password: "123".to_string() }
+    let bad_reg = RegisterDto { email: "invalid", password: "123" }
     assert(bad_reg.validate().is_err())
 
-    let bad_note = CreateNoteDto { title: "ok".to_string(), content: "body".to_string() }
+    let bad_note = CreateNoteDto { title: "ok", content: "body" }
     assert(bad_note.validate().is_err())
 
-    let ok_note = CreateNoteDto { title: "Mi Nota".to_string(), content: "Contenido valido".to_string() }
+    let ok_note = CreateNoteDto { title: "Mi Nota", content: "Contenido valido" }
     assert(ok_note.validate().is_ok())
 
-    let bad_archived = UpdateNoteDto { title: "Nota".to_string(), content: "corta".to_string(), archived: true }
+    let bad_archived = UpdateNoteDto { title: "Nota", content: "corta", archived: true }
     assert(bad_archived.validate().is_err())
 }

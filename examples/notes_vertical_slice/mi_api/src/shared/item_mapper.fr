@@ -1,0 +1,7 @@
+fn to_item_response(item: ItemModel) -> ItemResponseDto {
+    return ItemResponseDto {
+        id: item.id,
+        title: item.title,
+        owner_id: item.owner_id,
+    }
+}

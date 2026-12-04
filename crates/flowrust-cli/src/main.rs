@@ -539,18 +539,29 @@ fn transpile_to_dir(
         process::exit(1);
     }
 
-    let rust_code = flowrust_compiler::codegen::generate_executable_rust(&program)
-        .unwrap_or_else(|err| {
-            eprintln!("Error generando código Rust: {err}");
-            process::exit(1);
-        });
-    let source_map = flowrust_compiler::source_map::SourceMap::build(&program, &rust_code);
-
     let abs_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let project_root = abs_path
         .parent()
         .and_then(|p| if p.ends_with("src") { p.parent() } else { Some(p) })
         .unwrap_or_else(|| Path::new("."));
+
+    let (db_feature, codegen_cfg) = read_manifest_options(project_root);
+    let extra_deps = read_extra_dependencies(project_root);
+    let extra_deps_block = if extra_deps.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", extra_deps.join("\n"))
+    };
+
+    let rust_code = flowrust_compiler::codegen::generate_executable_rust_with_config(
+        &program,
+        &codegen_cfg,
+    )
+    .unwrap_or_else(|err| {
+        eprintln!("Error generando código Rust: {err}");
+        process::exit(1);
+    });
+    let source_map = flowrust_compiler::source_map::SourceMap::build(&program, &rust_code);
 
     let gen_dir = project_root.join(".flowrust").join("generated");
     let gen_src = gen_dir.join("src");
@@ -565,15 +576,24 @@ fn transpile_to_dir(
         .unwrap_or("flowrust-app")
         .replace('_', "-");
 
+    let rt_features = if codegen_cfg.enable_redis_realtime {
+        ", features = [\"redis-pubsub\"]"
+    } else {
+        ""
+    };
     let runtime_dep = match resolve_runtime_path(explicit_runtime, project_root) {
         Some(rt_path) => format!(
-            "flowrust-runtime = {{ path = {:?} }}",
+            "flowrust-runtime = {{ path = {:?}{rt_features} }}",
             rt_path.to_string_lossy().replace('\\', "/")
         ),
-        None => "flowrust-runtime = \"0.1.0\"".to_string(),
+        None => {
+            if codegen_cfg.enable_redis_realtime {
+                "flowrust-runtime = { version = \"0.1.0\", features = [\"redis-pubsub\"] }".to_string()
+            } else {
+                "flowrust-runtime = \"0.1.0\"".to_string()
+            }
+        }
     };
-
-    let db_feature = read_db_feature_from_manifest(project_root);
 
     let cargo_toml = format!(
         r#"[package]
@@ -588,7 +608,7 @@ edition = "2024"
 axum = {{ version = "0.8", features = ["macros"] }}
 tokio = {{ version = "1", features = ["full"] }}
 serde = {{ version = "1", features = ["derive"] }}
-sea-orm = {{ version = "1.1", features = [{db_feature:?}, "runtime-tokio-rustls", "macros"] }}
+sea-orm = {{ version = "1.1", features = [{db_feature:?}, "runtime-tokio-rustls", "macros"] }}{extra_deps_block}
 "#
     );
 
@@ -746,10 +766,10 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("- `lexer.rs`: Tokeniza palabras clave (`entity`, `struct`, `enum`, `interface`, `impl`, `mod`, `validator`, `fn`, `async`, `match`, `test`), `f\"...\"`, atributos `@...` y supresión de saltos de línea dentro de `()` / `[]`.\n");
     out.push_str("- `ast.rs`: Define `Program`, `Item` (`Entity`, `Struct`, `Enum`, `Interface`, `Impl`, `Mod`, `Validator`, `Function`, `Test`), expresiones y sentencias.\n");
     out.push_str("- `parser.rs`: Parser descendente recursivo + Pratt parser para expresiones, encadenamiento multilínea y bloques `validator ... for ...` (`rule_for`, `when`, `unless`).\n");
-    out.push_str("- `loader.rs`: Resuelve recursivamente `import \"ruta.fr\"` relativos con detección de ciclos.\n");
-    out.push_str("- `typecheck.rs`: Validación semántica previa a `rustc` (tipos duplicados, relaciones `@has_many`/`@belongs_to`, colisiones de rutas HTTP, `@require_role` sin `AuthUser`, y validación de tipo/campos en `validator`).\n");
+    out.push_str("- `loader.rs`: Resuelve recursivamente `import \"ruta.fr\"` relativos con detección de ciclos, `LoadedProject` y `load_project_with_overrides` (buffers en memoria).\n");
+    out.push_str("- `typecheck.rs`: Validación semántica previa a `rustc` (tipos duplicados, relaciones `@has_many`/`@belongs_to`, colisiones de rutas HTTP, `@require_role` sin `AuthUser`, `validator`, y chequeo profundo de `let`, `return`, campos, aridad, `if`/`not` y `match` exhaustivo).\n");
     out.push_str("- `formatter.rs`: `format_source` y `organize_and_format_source` (ordena y deduplica `import`s y formatea bloques a 4 espacios).\n");
-    out.push_str("- `codegen.rs`: Transpila AST a Rust idiomático (`SeaORM` Entities/Relations, `impl Validatable` declarativo o `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`). Convierte `.` sobre tipos estáticos a `::` en Rust.\n");
+    out.push_str("- `codegen.rs`: Transpila AST a Rust idiomático (`SeaORM`, `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`), con `CodegenConfig` (inyección de `jobs`/`realtime`), coerción automática de literales `str`, auto-`.as_ref()` en `self.db`/`state.db` y `*ActiveModel` ergonómico.\n");
     out.push_str("- `openapi.rs`: Genera especificación `OpenAPI 3.1` desde el AST (`paths`, `components.schemas`, `bearerAuth`).\n");
     out.push_str("- `source_map.rs`: Mapea líneas Rust generadas a líneas originales `.fr` para traducir errores de `rustc --message-format=json`.\n\n");
 
@@ -759,11 +779,11 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("- `fluent_validation.rs`: `FluentValidator`, `ValidationResult`, `FluentField` y `RuleBuilder` con reglas encadenables (`.not_empty()`, `.min_len()`, `.max_len()`, `.email()`, `.inclusive_between()`, `.must()`, `.when()`, `.unless()`, `.with_message()`).\n");
     out.push_str("- `mediator.rs`: `Command`, `Query`, `CommandHandler`, `QueryHandler` y `Mediator` (`send` / `query`).\n");
     out.push_str("- `security.rs`: `JwtConfig`, `Claims`, `issue_token`, `verify_token`, extractor `AuthUser`, `require_role`, `require_any_role`, `hash_password` y `verify_password` (Argon2id).\n");
-    out.push_str("- `config.rs`: `AppConfig::from_env()` / `from_env_or_dev()` con carga automática de `.env` (actual y directorios padre).\n");
+    out.push_str("- `config.rs`: `AppConfig::from_env()` / `from_env_or_dev()` con carga automática de `.env`, incluyendo `REDIS_URL` y `REALTIME_CHANNEL`.\n");
     out.push_str("- `middleware.rs`: `RateLimiter`, `rate_limit_middleware` (`429`), `build_cors_layer`.\n");
     out.push_str("- `db.rs` & `pagination.rs`: `run_in_tx` (transacciones con rollback automático), `Migrator` (`_flowrust_migrations`), `PageQuery`, `Page<T>`, `paginate_select`.\n");
     out.push_str("- `observability.rs` & `openapi.rs`: `request_logging_middleware`, `health_router` (`/health/live`, `/health/ready`) y `openapi_router` (`/openapi.json`, `/docs` con Scalar UI, `/swagger` con Swagger UI).\n");
-    out.push_str("- `jobs.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`.\n\n");
+    out.push_str("- `jobs.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `DatabaseJobStore` (`_flowrust_jobs` con reintentos), `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`, `RealtimeBackend` y `RedisRealtimeBackend` (`--features redis-pubsub` + `start_listener()`).\n\n");
 
     out.push_str("### 3. `crates/flowrust-cli` (CLI `flowrust`)\n");
     out.push_str("- `new <nombre> [--template basic|vertical-slice]`: Crea proyecto base o Vertical Slice (`shared/`, `requests/`, `responses/`, FluentValidation, `.env`, JWT, Scalar).\n");
@@ -777,8 +797,8 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("- `docs`: Sincroniza `specs/*.md` hacia `docs/specs-data.js`, `docs/llms.txt` y `docs/llms-full.txt`.\n\n");
 
     out.push_str("### 4. `crates/flowrust-lsp` y `editors/vscode/`\n");
-    out.push_str("- Servidor LSP sobre `stdio` (JSON-RPC 2.0) con diagnósticos en vivo, autocompletado, hover y formateo (`textDocument/formatting`).\n");
-    out.push_str("- Extensión VS Code con icono `.fr`, gramática TextMate y soporte para `flowrust.formatAndOrganize`.\n\n");
+    out.push_str("- Servidor LSP sobre `stdio` (JSON-RPC 2.0) con soporte multi-archivo (`flowrust.toml` + `import`s), diagnósticos en vivo, autocompletado, hover, formateo (`textDocument/formatting`), *Go-to-Definition* (`F12`) y *Rename* (`F2`).\n");
+    out.push_str("- Extensión VS Code sin dependencias `npm` en runtime (`.vscodeignore` para `.vsix`), icono `.fr`, gramática TextMate y proveedores LSP completos.\n\n");
 
     out.push_str("## Especificaciones Oficiales (`specs/*.md`)\n");
     for (slug, title, _) in specs {
@@ -789,37 +809,37 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("## Ejemplos Completos de Cada Tipo de Código en FlowRust\n\n");
 
     out.push_str("### 1. Sintaxis Base, Tipos, `f\"...\"`, `ref`/`mut` y Acceso Estático con `.`\n");
-    out.push_str("```flowrust\n# Tipos principales: int (i64), float (f64), str (String), bool, list[T] (Vec<T>), map[K, V] (HashMap<K, V>)\n# Bloques { } sin ';' obligatorio; operadores lógicos: and, or, not; acceso estático con '.'\nfn saludar(nombre: str, mut intentos: int) -> Result[str, ApiError] {\n    let etiquetas = [\"api\", \"rust\"]\n    let primera = etiquetas[0]\n    if intentos < 1 or nombre.trim() == \"\" {\n        return Err(ApiError.bad_request(f\"Parámetro inválido: {primera}\"))\n    }\n    intentos = intentos + 1\n    return Ok(f\"Hola {nombre}, intento #{intentos}\")\n}\n```\n\n");
+    out.push_str("```flowrust\n# Tipos estándar: long/int (i64), double/float (f64), string/str (String), bool, byte (u8), void (()), List[T] (Vec<T>), Dictionary[K, V] (HashMap<K, V>), DateTime, Guid\n# Bloques { } sin ';' obligatorio; retornos con ':' o '->'; operadores: and, or, not; acceso estático con '.'\nfn saludar(nombre: string, mut intentos: long): Result[string, ApiError] {\n    let etiquetas = [\"api\", \"rust\"]\n    let primera = etiquetas[0]\n    if intentos < 1 or nombre.trim() == \"\" {\n        return Err(ApiError.bad_request(f\"Parámetro inválido: {primera}\"))\n    }\n    intentos = intentos + 1\n    return Ok(f\"Hola {nombre}, intento #{intentos}\")\n}\n```\n\n");
 
     out.push_str("### 2. Entidades SeaORM (`entity`), Relaciones y CRUD\n");
-    out.push_str("```flowrust\n@table(\"users\")\nentity User {\n    @primary_key\n    id: int\n    @unique\n    email: str\n    password_hash: str\n    @has_many(entity = \"Note\")\n    notes: list[Note]\n}\n\n@table(\"notes\")\nentity Note {\n    @primary_key\n    id: int\n    title: str\n    @default(false)\n    archived: bool\n    owner_id: int\n    @belongs_to(entity = \"User\", from = \"owner_id\", to = \"id\")\n    owner: Option[User]\n}\n\nasync fn crear_y_buscar(db: ref DatabaseConnection, uid: int, titulo: str) -> Result[NoteModel, ApiError] {\n    let nuevo = NoteActiveModel {\n        title: Set(titulo),\n        archived: Set(false),\n        owner_id: Set(uid),\n        ..Default.default()\n    }\n    let guardado = nuevo.insert(db).await?\n    let lista = Note.find().filter(NoteColumn.OwnerId.eq(uid)).all(db).await?\n    return Ok(guardado)\n}\n```\n\n");
+    out.push_str("```flowrust\n@table(\"users\")\nentity User {\n    @primary_key\n    id: long\n    @unique\n    email: string\n    password_hash: string\n    @has_many(entity = \"Note\")\n    notes: List[Note]\n}\n\n@table(\"notes\")\nentity Note {\n    @primary_key\n    id: long\n    title: string\n    @default(false)\n    archived: bool\n    owner_id: long\n    @belongs_to(entity = \"User\", from = \"owner_id\", to = \"id\")\n    owner: Option[User]\n}\n\nasync fn crear_y_buscar(db: Arc[DatabaseConnection], uid: long, titulo: string): Result[NoteModel, ApiError] {\n    let nuevo = NoteActiveModel {\n        title: titulo,\n        archived: false,\n        owner_id: uid,\n    }\n    let guardado = nuevo.insert(db).await?\n    let _actual = Note.get_or_404(db, guardado.id).await?\n    return Ok(guardado)\n}\n```\n\n");
 
     out.push_str("### 3. DTOs Declarativos y Validación Manual (`fn validate`)\n");
-    out.push_str("```flowrust\nstruct ProfileDto {\n    @email\n    email: str\n    @min_len(3)\n    @max_len(40)\n    username: str\n    @range(18, 120)\n    age: int\n}\n\nimpl ProfileDto {\n    fn validate(ref self) -> Result[(), ApiError] {\n        if self.username.trim() == \"admin\" {\n            return Err(ApiError.validation(\"username\", \"Nombre reservado\"))\n        }\n        return Ok(())\n    }\n}\n```\n\n");
+    out.push_str("```flowrust\nstruct ProfileDto {\n    @email\n    email: string\n    @min_len(3)\n    @max_len(40)\n    username: string\n    @range(18, 120)\n    age: long\n}\n\nimpl ProfileDto {\n    fn validate(ref self): Result[(), ApiError] {\n        if self.username.trim() == \"admin\" {\n            return Err(ApiError.validation(\"username\", \"Nombre reservado\"))\n        }\n        return Ok(())\n    }\n}\n```\n\n");
 
     out.push_str("### 4. FluentValidation Nativo (`validator ... for ...`)\n");
-    out.push_str("```flowrust\nstruct UpdateNoteDto {\n    @min_len(3)\n    @max_len(120)\n    title: str\n    @not_empty\n    content: str\n    archived: bool\n}\n\nvalidator UpdateNoteValidator for UpdateNoteDto {\n    rule_for(title)\n        .not_empty()\n        .min_len(3)\n        .max_len(120)\n        .with_message(\"El título debe tener entre 3 y 120 caracteres\")\n\n    rule_for(content)\n        .not_empty()\n        .must(|c| not c.contains(\"spam\"), \"No se permite contenido spam\")\n\n    when(self.archived) {\n        rule_for(content)\n            .min_len(10)\n            .with_message(\"Las notas archivadas requieren al menos 10 caracteres\")\n    }\n}\n```\n\n");
+    out.push_str("```flowrust\nstruct UpdateNoteDto {\n    @min_len(3)\n    @max_len(120)\n    title: string\n    @not_empty\n    content: string\n    archived: bool\n}\n\nvalidator UpdateNoteValidator for UpdateNoteDto {\n    rule_for(title)\n        .not_empty()\n        .min_len(3)\n        .max_len(120)\n        .with_message(\"El título debe tener entre 3 y 120 caracteres\")\n\n    rule_for(content)\n        .not_empty()\n        .must(|c| not c.contains(\"spam\"), \"No se permite contenido spam\")\n\n    when(self.archived) {\n        rule_for(content)\n            .min_len(10)\n            .with_message(\"Las notas archivadas requieren al menos 10 caracteres\")\n    }\n}\n```\n\n");
 
     out.push_str("### 5. Interfaces (`interface`) e Implementaciones (`impl`)\n");
-    out.push_str("```flowrust\ninterface ClockService {\n    async fn now_iso(ref self) -> str\n}\n\nstruct SystemClock {}\n\nimpl ClockService for SystemClock {\n    async fn now_iso(ref self) -> str {\n        return \"2026-12-03T00:00:00Z\".to_string()\n    }\n}\n```\n\n");
+    out.push_str("```flowrust\ninterface ClockService {\n    async fn now_iso(ref self): string\n}\n\nstruct SystemClock {}\n\nimpl ClockService for SystemClock {\n    async fn now_iso(ref self): string {\n        return \"2026-12-03T00:00:00Z\"\n    }\n}\n```\n\n");
 
     out.push_str("### 6. CQRS con Mediator (`Command`, `Query`, `CommandHandler`, `QueryHandler`)\n");
-    out.push_str("```flowrust\nstruct CreateNoteCmd {\n    title: str\n    owner_id: int\n}\n\nimpl Command for CreateNoteCmd {\n    type Response = NoteResponseDto\n}\n\nstruct CreateNoteHandler {\n    db: Arc[DatabaseConnection]\n}\n\nimpl CommandHandler[CreateNoteCmd] for CreateNoteHandler {\n    async fn handle(ref self, cmd: CreateNoteCmd) -> Result[NoteResponseDto, ApiError] {\n        let model = NoteActiveModel { title: Set(cmd.title), archived: Set(false), owner_id: Set(cmd.owner_id), ..Default.default() }\n        let saved = model.insert(self.db.as_ref()).await?\n        return Ok(NoteResponseDto { id: saved.id, title: saved.title, archived: saved.archived, owner_id: saved.owner_id })\n    }\n}\n\nstruct ListNotesQuery {\n    owner_id: int\n    page: PageQuery\n}\n\nimpl Query for ListNotesQuery {\n    type Response = Page[NoteResponseDto]\n}\n```\n\n");
+    out.push_str("```flowrust\nstruct CreateNoteCmd {\n    title: string\n    owner_id: long\n}\n\nimpl Command for CreateNoteCmd {\n    type Response = NoteResponseDto\n}\n\nstruct CreateNoteHandler {\n    db: Arc[DatabaseConnection]\n}\n\nimpl CommandHandler[CreateNoteCmd] for CreateNoteHandler {\n    async fn handle(ref self, cmd: CreateNoteCmd): Result[NoteResponseDto, ApiError] {\n        let model = NoteActiveModel { title: cmd.title, archived: false, owner_id: cmd.owner_id }\n        let saved = model.insert(self.db).await?\n        return Ok(NoteResponseDto { id: saved.id, title: saved.title, archived: saved.archived, owner_id: saved.owner_id })\n    }\n}\n\nstruct ListNotesQuery {\n    owner_id: long\n    page: PageQuery\n}\n\nimpl Query for ListNotesQuery {\n    type Response = Page[NoteResponseDto]\n}\n```\n\n");
 
     out.push_str("### 7. Rutas HTTP (`@group`, `@get`, `@post`, `@patch`, `@delete`) y Extractores\n");
-    out.push_str("```flowrust\n@group(\"/api/v1/notes\")\nmod notes_routes {\n    @post(\"/\")\n    @require_role(\"member\")\n    async fn create_note(\n        auth: AuthUser,\n        State(ref state): State[AppState],\n        ValidatedJson(dto): ValidatedJson[CreateNoteDto]\n    ) -> Result[(StatusCode, Json[NoteResponseDto]), ApiError] {\n        let res = state.mediator.send(CreateNoteCmd { title: dto.title, owner_id: auth.user_id()? }).await?\n        return Ok((StatusCode.CREATED, Json(res)))\n    }\n\n    @get(\"/\")\n    @require_role(\"member\")\n    async fn list_notes(\n        auth: AuthUser,\n        State(ref state): State[AppState],\n        Query(page): Query[PageQuery]\n    ) -> Result[Json[Page[NoteResponseDto]], ApiError] {\n        let res = state.mediator.query(ListNotesQuery { owner_id: auth.user_id()?, page: page }).await?\n        return Ok(Json(res))\n    }\n\n    @delete(\"/{id}\")\n    @require_role(\"admin\", \"member\")\n    async fn delete_note(auth: AuthUser, State(ref state): State[AppState], Path(id): Path[int]) -> Result[StatusCode, ApiError] {\n        Note.delete_by_id(id).exec(state.db.as_ref()).await?\n        return Ok(StatusCode.NO_CONTENT)\n    }\n}\n```\n\n");
+    out.push_str("```flowrust\n@group(\"/api/v1/notes\")\nmod notes_routes {\n    @post(\"/\")\n    @require_role(\"member\")\n    async fn create_note(\n        auth: AuthUser,\n        state: AppState,\n        dto: Validated[CreateNoteDto]\n    ): ApiCreated[NoteResponseDto] {\n        let res = state.mediator.send(CreateNoteCmd { title: dto.title, owner_id: auth.user_id()? }).await?\n        return created(res)\n    }\n\n    @get(\"/\")\n    @require_role(\"member\")\n    async fn list_notes(\n        auth: AuthUser,\n        state: AppState,\n        page: Query[PageQuery]\n    ): ApiResult[Page[NoteResponseDto]] {\n        let res = state.mediator.query(ListNotesQuery { owner_id: auth.user_id()?, page: page }).await?\n        return ok(res)\n    }\n\n    @delete(\"/{id}\")\n    @require_role(\"admin\", \"member\")\n    async fn delete_note(auth: AuthUser, state: AppState, id: Path[long]): Result[StatusCode, ApiError] {\n        let _note = Note.get_or_404(state.db, id).await?\n        Note.delete_by_id(id).exec(state.db).await?\n        return no_content()\n    }\n}\n```\n\n");
 
     out.push_str("### 8. Seguridad JWT + Argon2 (`/register` y `/login`)\n");
-    out.push_str("```flowrust\n@group(\"/api/v1/auth\")\nmod auth_routes {\n    @post(\"/register\")\n    async fn register(State(ref state): State[AppState], ValidatedJson(dto): ValidatedJson[RegisterDto]) -> Result[(StatusCode, Json[AuthResponseDto]), ApiError] {\n        let hashed = hash_password(ref dto.password)?\n        let saved = UserActiveModel { email: Set(dto.email), password_hash: Set(hashed), ..Default.default() }.insert(state.db.as_ref()).await?\n        let token = issue_token(ref state.jwt, saved.id.to_string(), [\"member\".to_string()])?\n        return Ok((StatusCode.CREATED, Json(AuthResponseDto { access_token: token, token_type: \"Bearer\".to_string() })))\n    }\n\n    @post(\"/login\")\n    async fn login(State(ref state): State[AppState], ValidatedJson(dto): ValidatedJson[LoginDto]) -> Result[Json[AuthResponseDto], ApiError] {\n        let user = User.find().filter(UserColumn.Email.eq(dto.email)).one(state.db.as_ref()).await?.ok_or_else(|| ApiError.unauthorized(\"Invalid credentials\"))?\n        let ok = verify_password(ref dto.password, ref user.password_hash)?\n        if not ok {\n            return Err(ApiError.unauthorized(\"Invalid credentials\"))\n        }\n        let token = issue_token(ref state.jwt, user.id.to_string(), [\"member\".to_string()])?\n        return Ok(Json(AuthResponseDto { access_token: token, token_type: \"Bearer\".to_string() }))\n    }\n}\n```\n\n");
+    out.push_str("```flowrust\n@group(\"/api/v1/auth\")\nmod auth_routes {\n    @post(\"/register\")\n    async fn register(state: AppState, dto: Validated[RegisterDto]): ApiCreated[AuthResponseDto] {\n        let hashed = hash_password(ref dto.password)?\n        let saved = UserActiveModel { email: dto.email, password_hash: hashed }.insert(state.db).await?\n        let token = issue_token(ref state.jwt, saved.id.to_string(), [\"member\".to_string()])?\n        return created(AuthResponseDto { access_token: token, token_type: \"Bearer\" })\n    }\n\n    @post(\"/login\")\n    async fn login(state: AppState, dto: Validated[LoginDto]): ApiResult[AuthResponseDto] {\n        let user = User.find().filter(UserColumn.Email.eq(dto.email)).one(state.db).await?.ok_or_else(|| ApiError.unauthorized(\"Invalid credentials\"))?\n        let is_valid = verify_password(ref dto.password, ref user.password_hash)?\n        if not is_valid {\n            return Err(ApiError.unauthorized(\"Invalid credentials\"))\n        }\n        let token = issue_token(ref state.jwt, user.id.to_string(), [\"member\".to_string()])?\n        return ok(AuthResponseDto { access_token: token, token_type: \"Bearer\" })\n    }\n}\n```\n\n");
 
     out.push_str("### 9. `enum`, `match`, Listas e `import` Multi-archivo\n");
-    out.push_str("```flowrust\nimport \"entities/models.fr\"\nimport \"features/notes/responses/note_response.fr\"\n\nenum TaskPriority {\n    Low,\n    Medium,\n    High,\n}\n\nfn priority_label(p: TaskPriority) -> str {\n    let labels = [\"baja\", \"media\", \"alta\"]\n    match p {\n        TaskPriority.Low => return labels[0]\n        TaskPriority.Medium => return labels[1]\n        TaskPriority.High => return labels[2]\n    }\n}\n```\n\n");
+    out.push_str("```flowrust\nimport \"entities/models.fr\"\nimport \"features/notes/responses/note_response.fr\"\n\nenum TaskPriority {\n    Low,\n    Medium,\n    High,\n}\n\nfn priority_label(p: TaskPriority): string {\n    let labels = [\"baja\", \"media\", \"alta\"]\n    match p {\n        TaskPriority.Low => return labels[0]\n        TaskPriority.Medium => return labels[1]\n        TaskPriority.High => return labels[2]\n    }\n}\n```\n\n");
 
     out.push_str("### 10. Paginación (`Page[T]`) y Transacciones (`run_in_tx`)\n");
-    out.push_str("```flowrust\nasync fn listar_paginado(db: ref DatabaseConnection, uid: int, q: PageQuery) -> Result[Page[NoteModel], ApiError] {\n    let select = Note.find().filter(NoteColumn.OwnerId.eq(uid))\n    return paginate_select(select, db, ref q).await\n}\n\nasync fn crear_en_transaccion(db: ref DatabaseConnection, uid: int, titulo: str) -> Result[NoteModel, ApiError] {\n    return run_in_tx(db, |tx| Box.pin(async move {\n        let n = NoteActiveModel { title: Set(titulo), archived: Set(false), owner_id: Set(uid), ..Default.default() }.insert(tx).await?\n        return Ok(n)\n    })).await\n}\n```\n\n");
+    out.push_str("```flowrust\nasync fn listar_paginado(db: Arc[DatabaseConnection], uid: long, q: PageQuery): Result[Page[NoteResponseDto], ApiError] {\n    let select = Note.find().filter(NoteColumn.OwnerId.eq(uid))\n    let page = paginate_select(select, db, ref q).await?\n    return Ok(page.map(|n| to_note_response(n)))\n}\n\nasync fn crear_en_transaccion(db: ref DatabaseConnection, uid: long, titulo: string): Result[NoteModel, ApiError] {\n    return run_in_tx(db, |tx| Box.pin(async move {\n        let n = NoteActiveModel { title: titulo, archived: false, owner_id: uid }.insert(tx).await?\n        return Ok(n)\n    })).await\n}\n```\n\n");
 
     out.push_str("### 11. Testing Nativo (`test \"...\" { ... }`)\n");
-    out.push_str("```flowrust\ntest \"el validador rechaza datos inválidos\" {\n    let dto = RegisterDto { email: \"mal\".to_string(), password: \"123\".to_string() }\n    assert(dto.validate().is_err())\n    assert_eq(dto.email, \"mal\")\n}\n```\n\n");
+    out.push_str("```flowrust\ntest \"el validador rechaza datos inválidos\" {\n    let dto = RegisterDto { email: \"mal\", password: \"123\" }\n    assert(dto.validate().is_err())\n    assert_eq(dto.email, \"mal\")\n}\n```\n\n");
 
     out.push_str("### 12. Background Jobs, SSE, Multipart Uploads y Salas Tiempo Real (Runtime)\n");
     out.push_str("- `JobQueue::new(buffer)`: ejecuta tareas en segundo plano (`enqueue`, `enqueue_fn`).\n");
@@ -834,7 +854,25 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("- `GET /docs`: Referencia interactiva **Scalar UI**.\n");
     out.push_str("- `GET /swagger`: **Swagger UI**.\n");
     out.push_str("- `GET /openapi.json`: Esquema **OpenAPI 3.1** generado desde el AST.\n");
-    out.push_str("- `GET /health/live` y `GET /health/ready` (con `db.ping()`).\n");
+    out.push_str("- `GET /health/live` y `GET /health/ready` (con `db.ping()`).\n\n");
+
+    out.push_str("### 15. Ergonomía `.fr` (Coerción `str`, Auto-`.as_ref()` y `*ActiveModel` Simplificado)\n");
+    out.push_str("```flowrust\nstruct CreateNoteDto {\n    title: str\n    content: str\n}\n\nfn saludo_por_defecto() -> str {\n    let etiqueta: str = \"general\"\n    return \"Nota creada\"\n}\n\nasync fn guardar_nota_ergonomica(ref self, dto: CreateNoteDto, uid: int) -> Result[NoteModel, ApiError] {\n    # Sin Set(...), sin ..Default.default(), sin .as_ref() y sin .to_string()\n    let model = NoteActiveModel {\n        title: dto.title,\n        content: dto.content,\n        archived: false,\n        owner_id: uid,\n    }\n    let saved = model.insert(self.db).await?\n    return Ok(saved)\n}\n```\n\n");
+
+    out.push_str("### 16. Jobs Persistentes (`DatabaseJobStore`) y Tiempo Real Distribuido con Redis (`flowrust.toml` + `AppState`)\n");
+    out.push_str("```toml\n# flowrust.toml\n[project]\nname = \"mi_api_cloud\"\nversion = \"0.1.0\"\nentry = \"src/main.fr\"\ndatabase_driver = \"postgres\"\njobs_backend = \"database\"\nrealtime_backend = \"redis\"\n```\n\n");
+    out.push_str("```dotenv\n# .env\nDATABASE_URL=postgres://flowrust:flowrust_dev_password@localhost:5432/flowrust_test\nREDIS_URL=redis://127.0.0.1:6379\nREALTIME_CHANNEL=flowrust:realtime\n```\n\n");
+    out.push_str("```flowrust\n@group(\"/api/v1/events\")\nmod events_routes {\n    @post(\"/notify\")\n    async fn notify_and_enqueue(State(ref state): State[AppState]) -> Result[StatusCode, ApiError] {\n        let _job_id = state.jobs.enqueue(\"send_welcome_email\", \"{\\\"user\\\":1}\", 3).await?\n        let msg = RealtimeMessage { room: \"notes:1\", sender: \"api\", payload: \"updated\" }\n        let _ = state.realtime.publish_async(msg).await?\n        return Ok(StatusCode.ACCEPTED)\n    }\n}\n```\n\n");
+
+    out.push_str("### 17. CI/CD, Contenedores y Distribución (`.github/workflows/`)\n");
+    out.push_str("```yaml\n# .github/workflows/ci.yml: cargo check --workspace, --features redis-pubsub, cargo test --workspace,\n# flowrust check/test sobre ejemplos y migraciones live en PostgreSQL 16 y MySQL 8.\n# .github/workflows/release.yml (tags v*): compila binarios Linux/Windows/macOS y empaqueta editors/vscode (.vsix).\n```\n\n");
+
+    out.push_str("### 18. Uso de Cualquier Crate de Rust (`flowrust.toml` `[dependencies]` + `use`)\n");
+    out.push_str("```toml\n# flowrust.toml\n[project]\nname = \"mi_api\"\nversion = \"0.1.0\"\nentry = \"src/main.fr\"\ndatabase_driver = \"sqlite\"\n\n[dependencies]\nreqwest = { version = \"0.12\", features = [\"json\"] }\nchrono = { version = \"0.4\", features = [\"serde\"] }\n```\n\n");
+    out.push_str("```flowrust\nuse reqwest.Client\nuse chrono.Utc\n\nasync fn consultar_externo() -> Result[str, ApiError] {\n    let now = Utc.now().to_rfc3339()\n    let _client = Client.new()\n    return Ok(f\"Listo en {now}\")\n}\n```\n\n");
+
+    out.push_str("### 19. Sintaxis Moderna, Tipos Estándar y Extractores Cortos\n");
+    out.push_str("```flowrust\n# Retornos con ':' (alternativa a '->') y tipos estándar: string, long, double, decimal, byte, void, List[T], Dictionary[K, V], DateTime, Guid\nstruct ProductDto {\n    id: Guid\n    name: string\n    price: double\n    tags: List[string]\n    attrs: Dictionary[string, string]\n    created_at: DateTime\n}\n\n@group(\"/api/v1/notes\")\nmod modern_notes {\n    @get(\"/{id}\")\n    async fn get_note(state: AppState, id: Path[long]): ApiResult[NoteResponseDto] {\n        let note = Note.get_or_404(state.db, id).await?\n        return ok(to_note_response(note))\n    }\n\n    @post(\"/\")\n    async fn create_note(state: AppState, dto: Validated[CreateNoteDto]): ApiCreated[NoteResponseDto] {\n        let model = NoteActiveModel { title: dto.title, content: dto.content, archived: false, owner_id: 1 }\n        let saved = model.insert(state.db).await?\n        return created(to_note_response(saved))\n    }\n}\n```\n");
     out
 }
 
@@ -951,23 +989,63 @@ fn run_migrate(path: &Path, explicit_url: Option<&str>, is_up: bool) {
     });
 }
 
-fn read_db_feature_from_manifest(project_root: &Path) -> &'static str {
+fn read_manifest_options(
+    project_root: &Path,
+) -> (&'static str, flowrust_compiler::codegen::CodegenConfig) {
     let manifest_path = project_root.join("flowrust.toml");
+    let mut db_feature = "sqlx-sqlite";
+    let mut cfg = flowrust_compiler::codegen::CodegenConfig::default();
+
     let Ok(content) = fs::read_to_string(manifest_path) else {
-        return "sqlx-sqlite";
+        return (db_feature, cfg);
     };
     for line in content.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("database_driver") {
             let val = rest.trim_start_matches([' ', '=']).trim().trim_matches('"');
-            return match val {
+            db_feature = match val {
                 "postgres" | "postgresql" => "sqlx-postgres",
                 "mysql" => "sqlx-mysql",
                 _ => "sqlx-sqlite",
             };
+        } else if let Some(rest) = trimmed.strip_prefix("jobs_backend") {
+            let val = rest.trim_start_matches([' ', '=']).trim().trim_matches('"');
+            cfg.enable_jobs = matches!(val, "database" | "db" | "sql");
+        } else if let Some(rest) = trimmed.strip_prefix("realtime_backend") {
+            let val = rest.trim_start_matches([' ', '=']).trim().trim_matches('"');
+            cfg.enable_redis_realtime = val == "redis";
         }
     }
-    "sqlx-sqlite"
+    (db_feature, cfg)
+}
+
+fn read_extra_dependencies(project_root: &Path) -> Vec<String> {
+    let manifest_path = project_root.join("flowrust.toml");
+    let Ok(content) = fs::read_to_string(manifest_path) else {
+        return Vec::new();
+    };
+    let mut in_deps = false;
+    let mut deps = Vec::new();
+    for raw in content.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_deps = trimmed == "[dependencies]";
+            continue;
+        }
+        if in_deps {
+            let name = trimmed.split('=').next().map(str::trim).unwrap_or("");
+            if !matches!(
+                name,
+                "flowrust-runtime" | "axum" | "tokio" | "serde" | "sea-orm" | ""
+            ) {
+                deps.push(trimmed.to_string());
+            }
+        }
+    }
+    deps
 }
 
 fn cmd_dockerize(dir: &Path) {

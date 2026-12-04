@@ -17,12 +17,12 @@ FlowRust separa los contratos de negocio de su implementación mediante `interfa
 
 ```flowrust
 interface TaskRepository {
-    async fn find_by_id(ref self, id: int) -> Result[Option[Task], ApiError]
+    async fn find_by_id(ref self, id: long): Result[Option[TaskModel], ApiError]
 }
 
 struct CreateTaskCmd {
-    title: str
-    owner_id: int
+    title: string
+    owner_id: long
 }
 
 impl Command for CreateTaskCmd {
@@ -34,7 +34,7 @@ struct CreateTaskHandler {
 }
 
 impl CommandHandler[CreateTaskCmd] for CreateTaskHandler {
-    async fn handle(ref self, cmd: CreateTaskCmd) -> Result[TaskResponseDto, ApiError] {
+    async fn handle(ref self, cmd: CreateTaskCmd): Result[TaskResponseDto, ApiError] {
         // Lógica de negocio desacoplada de HTTP
     }
 }

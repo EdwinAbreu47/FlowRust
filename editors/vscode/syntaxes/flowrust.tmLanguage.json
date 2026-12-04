@@ -4,6 +4,7 @@
   "scopeName": "source.flowrust",
   "patterns": [
     { "include": "#comments" },
+    { "include": "#orm-attributes" },
     { "include": "#attributes" },
     { "include": "#strings" },
     { "include": "#fn-decl" },
@@ -25,6 +26,22 @@
       "patterns": [
         { "name": "comment.line.number-sign.flowrust", "match": "#.*$" },
         { "name": "comment.line.double-slash.flowrust", "match": "//.*$" }
+      ]
+    },
+    "orm-attributes": {
+      "patterns": [
+        {
+          "match": "(@(?:table|primary_key|unique|nullable|default|has_many|belongs_to))\\b",
+          "captures": {
+            "1": { "name": "support.type.orm.attribute.flowrust" }
+          }
+        },
+        {
+          "match": "\\b(entity|from|to|auto_increment)\\s*(?==)",
+          "captures": {
+            "1": { "name": "variable.parameter.orm.flowrust" }
+          }
+        }
       ]
     },
     "attributes": {
@@ -102,7 +119,7 @@
       "patterns": [
         {
           "name": "keyword.control.flowrust",
-          "match": "\\b(return|if|else|for|in|while|match|import|test|impl|type|when|unless|rule_for)\\b"
+          "match": "\\b(return|if|else|for|in|while|match|import|use|test|impl|type|when|unless|rule_for)\\b"
         },
         {
           "name": "keyword.operator.logical.flowrust",
@@ -130,11 +147,15 @@
       "patterns": [
         {
           "name": "support.type.primitive.flowrust",
-          "match": "\\b(int|float|str|bool|list|map)\\b"
+          "match": "\\b(int|long|byte|float|double|decimal|number|str|string|bool|void|list|map)\\b"
         },
         {
           "name": "support.type.framework.flowrust",
-          "match": "\\b(Option|Result|Arc|Page|PageQuery|AuthUser|ValidatedJson|Json|State|Path|Query|ApiError|Mediator|StatusCode|DatabaseConnection|AppState|Set|Default|Ok|Err|Some|None)\\b"
+          "match": "\\b(Option|Result|ApiResult|ApiCreated|Arc|List|Array|Dictionary|Dict|Map|DateTime|Guid|Uuid|Page|PageQuery|AuthUser|Validated|ValidatedJson|Json|State|Path|Query|ApiError|Mediator|StatusCode|DatabaseConnection|DatabaseJobStore|RealtimeHub|RealtimeMessage|AppState|Set|Default|Ok|Err|Some|None)\\b"
+        },
+        {
+          "name": "support.type.orm.flowrust",
+          "match": "\\b[A-Z][a-zA-Z0-9_]*(?:ActiveModel|Model|Column|Relation|Entity)\\b"
         },
         {
           "name": "entity.name.type.flowrust",
@@ -144,6 +165,12 @@
     },
     "method-call": {
       "patterns": [
+        {
+          "match": "\\.(find|find_by_id|filter|one|all|insert|update|delete|delete_by_id|save|exec|count|paginate|get_or_404|eq|ne|gt|lt|gte|lte|contains|order_by_asc|order_by_desc)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "support.function.orm.flowrust" }
+          }
+        },
         {
           "match": "\\.([a-z_][a-zA-Z0-9_]*)\\s*(?=\\()",
           "captures": {
@@ -160,6 +187,12 @@
     },
     "fn-call": {
       "patterns": [
+        {
+          "match": "\\b(paginate_select|run_in_tx|ok|created|no_content)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "support.function.builtin.flowrust" }
+          }
+        },
         {
           "match": "\\b([a-z_][a-zA-Z0-9_]*)\\s*(?=\\()",
           "captures": {

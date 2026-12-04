@@ -3,6 +3,27 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+
+/// Alias ergonómico para respuestas JSON exitosas con `ApiError`.
+pub type ApiResult<T> = Result<Json<T>, ApiError>;
+
+/// Alias ergonómico para respuestas `201 Created` con cuerpo JSON.
+pub type ApiCreated<T> = Result<(StatusCode, Json<T>), ApiError>;
+
+/// Helper ergonómico equivalente a `Ok(Json(data))`.
+pub fn ok<T>(data: T) -> ApiResult<T> {
+    Ok(Json(data))
+}
+
+/// Helper ergonómico equivalente a `Ok((StatusCode::CREATED, Json(data)))`.
+pub fn created<T>(data: T) -> ApiCreated<T> {
+    Ok((StatusCode::CREATED, Json(data)))
+}
+
+/// Helper ergonómico equivalente a `Ok(StatusCode::NO_CONTENT)`.
+pub fn no_content() -> Result<StatusCode, ApiError> {
+    Ok(StatusCode::NO_CONTENT)
+}
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;

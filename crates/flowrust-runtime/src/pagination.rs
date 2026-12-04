@@ -50,6 +50,20 @@ impl<T> Page<T> {
             total_pages,
         }
     }
+
+    /// Transforma los elementos de la página preservando metadatos de paginación.
+    pub fn map<U, F>(self, f: F) -> Page<U>
+    where
+        F: FnMut(T) -> U,
+    {
+        Page {
+            items: self.items.into_iter().map(f).collect(),
+            total: self.total,
+            page: self.page,
+            per_page: self.per_page,
+            total_pages: self.total_pages,
+        }
+    }
 }
 
 /// Ejecuta paginación sobre un `sea_orm::Select<E>` usando `PaginatorTrait`.

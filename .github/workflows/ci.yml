@@ -1,0 +1,89 @@
+name: FlowRust CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  workspace-checks:
+    name: Cargo Check & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check workspace
+        run: cargo check --workspace
+      - name: Check runtime with redis-pubsub
+        run: cargo check -p flowrust-runtime --features redis-pubsub
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+  examples-e2e:
+    name: Examples Check, Fmt & Native Tests
+    runs-on: ubuntu-latest
+    needs: workspace-checks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install flowrust CLI
+        run: cargo install --path crates/flowrust-cli --locked
+      - name: Verify tasks_api
+        run: |
+          flowrust fmt --check examples/tasks_api/src/main.fr
+          flowrust check examples/tasks_api/src/main.fr
+      - name: Verify notes_vertical_slice
+        working-directory: examples/notes_vertical_slice
+        run: |
+          cp .env.example .env
+          flowrust check src/main.fr
+          flowrust test src/main.fr
+
+  live-databases:
+    name: Live Migrations (PostgreSQL 16 & MySQL 8)
+    runs-on: ubuntu-latest
+    needs: workspace-checks
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: flowrust
+          POSTGRES_PASSWORD: flowrust_dev_password
+          POSTGRES_DB: flowrust_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: flowrust_root_password
+          MYSQL_DATABASE: flowrust_test
+          MYSQL_USER: flowrust
+          MYSQL_PASSWORD: flowrust_dev_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install flowrust CLI
+        run: cargo install --path crates/flowrust-cli --locked
+      - name: Migrate tasks_api on PostgreSQL 16
+        run: flowrust migrate up examples/tasks_api/src/main.fr --database-url postgres://flowrust:flowrust_dev_password@localhost:5432/flowrust_test
+      - name: Migrate tasks_api on MySQL 8
+        run: flowrust migrate up examples/tasks_api/src/main.fr --database-url mysql://flowrust:flowrust_dev_password@localhost:3306/flowrust_test

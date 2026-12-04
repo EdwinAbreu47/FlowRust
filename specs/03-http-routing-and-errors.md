@@ -19,12 +19,12 @@ FlowRust construye endpoints HTTP sobre **Axum** utilizando atributos declarativ
 struct CreateTaskDto {
     @min_len(3)
     @max_len(120)
-    title: str
-    description: Option[str]
+    title: string
+    description: Option[string]
 }
 
 impl CreateTaskDto {
-    fn validate(ref self) -> Result[(), ApiError] {
+    fn validate(ref self): Result[(), ApiError] {
         if self.title.trim() == "reserved" {
             return Err(ApiError.validation("title", "Title cannot be 'reserved'"))
         }
@@ -33,25 +33,23 @@ impl CreateTaskDto {
 }
 
 struct TaskResponseDto {
-    id: int
-    title: str
+    id: long
+    title: string
     completed: bool
 }
 
 @group("/api/v1/tasks")
 mod tasks_routes {
     @get("/")
-    async fn list_tasks(
-        State(ref state): State[AppState]
-    ) -> Result[Json[list[TaskResponseDto]], ApiError] {
+    async fn list_tasks(state: AppState): ApiResult[List[TaskResponseDto]] {
         // ...
     }
 
     @post("/")
     async fn create_task(
-        State(ref state): State[AppState],
-        ValidatedJson(dto): ValidatedJson[CreateTaskDto]
-    ) -> Result[(StatusCode, Json[TaskResponseDto]), ApiError] {
+        state: AppState,
+        dto: Validated[CreateTaskDto]
+    ): ApiCreated[TaskResponseDto] {
         // ...
     }
 }

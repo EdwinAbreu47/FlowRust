@@ -1,0 +1,18 @@
+@group("/api/v1/items")
+mod create_item_route {
+    @post("/")
+    @require_role("member")
+    async fn create_item(
+        auth: AuthUser,
+        State(ref state): State[AppState],
+        ValidatedJson(dto): ValidatedJson[CreateItemDto]
+    ) -> Result[(StatusCode, Json[ItemResponseDto]), ApiError] {
+        let model = ItemActiveModel {
+            title: Set(dto.title),
+            owner_id: Set(auth.user_id()?),
+            ..Default.default()
+        }
+        let saved = model.insert(state.db.as_ref()).await?
+        return Ok((StatusCode.CREATED, Json(to_item_response(saved))))
+    }
+}

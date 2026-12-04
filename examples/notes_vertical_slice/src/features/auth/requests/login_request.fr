@@ -1,8 +1,8 @@
 struct LoginDto {
     @email
-    email: str
+    email: string
     @not_empty
-    password: str
+    password: string
 }
 
 validator LoginValidator for LoginDto {

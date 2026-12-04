@@ -1,8 +1,8 @@
 {
   "name": "flowrust",
   "displayName": "FlowRust Language Support",
-  "description": "Soporte oficial para FlowRust (.fr): resaltado de sintaxis, diagnósticos en vivo, autocompletado, hover y formateo/reorganización vía flowrust-lsp.",
-  "version": "0.1.0",
+  "description": "Soporte oficial para FlowRust (.fr): resaltado de sintaxis moderno, diagnósticos multi-archivo, autocompletado, hover, Go-to-Definition (F12), Rename (F2) y formateo vía flowrust-lsp.",
+  "version": "0.2.0",
   "publisher": "flowrust",
   "icon": "images/icon.png",
   "engines": {

@@ -200,8 +200,8 @@ fn emit_operation(tag: &str, method: &str, f: &FnDecl) -> String {
                     json_str(&pname),
                     inner_schema
                 ));
-            } else if head == "ValidatedJson" || head == "Json" {
-                if head == "ValidatedJson" {
+            } else if head == "ValidatedJson" || head == "Validated" || head == "Json" {
+                if head == "ValidatedJson" || head == "Validated" {
                     has_validation = true;
                 }
                 if let TypeExpr::Named { generics, .. } = &ty.node
@@ -256,15 +256,25 @@ fn emit_operation(tag: &str, method: &str, f: &FnDecl) -> String {
 fn type_to_json_schema_parts(ty: &TypeExpr) -> Vec<String> {
     match ty {
         TypeExpr::Named { path, generics } => match path.last().map(String::as_str) {
-            Some("int") => vec!["\"type\": \"integer\"".to_string()],
-            Some("float") => vec!["\"type\": \"number\"".to_string()],
-            Some("str") => vec!["\"type\": \"string\"".to_string()],
+            Some("int" | "long" | "byte") => vec!["\"type\": \"integer\"".to_string()],
+            Some("float" | "double" | "decimal" | "number") => {
+                vec!["\"type\": \"number\"".to_string()]
+            }
+            Some("str" | "string") => vec!["\"type\": \"string\"".to_string()],
+            Some("DateTime") => vec![
+                "\"type\": \"string\"".to_string(),
+                "\"format\": \"date-time\"".to_string(),
+            ],
+            Some("Guid" | "Uuid") => vec![
+                "\"type\": \"string\"".to_string(),
+                "\"format\": \"uuid\"".to_string(),
+            ],
             Some("bool") => vec!["\"type\": \"boolean\"".to_string()],
             Some("Option") => generics
                 .first()
                 .map(|g| type_to_json_schema_parts(&g.node))
                 .unwrap_or_else(|| vec!["\"type\": \"string\"".to_string()]),
-            Some("list") => {
+            Some("list" | "List" | "Array") => {
                 let item = generics
                     .first()
                     .map(|g| type_to_json_schema_parts(&g.node).join(", "))

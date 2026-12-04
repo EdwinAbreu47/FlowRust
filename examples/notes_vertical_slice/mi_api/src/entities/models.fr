@@ -1,0 +1,20 @@
+@table("users")
+entity User {
+    @primary_key
+    id: int
+    @unique
+    email: str
+    password_hash: str
+    @has_many(entity = "Item")
+    items: list[Item]
+}
+
+@table("items")
+entity Item {
+    @primary_key
+    id: int
+    title: str
+    owner_id: int
+    @belongs_to(entity = "User", from = "owner_id", to = "id")
+    owner: Option[User]
+}

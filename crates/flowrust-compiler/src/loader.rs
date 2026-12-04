@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -8,29 +8,70 @@ use crate::{
     CompileError,
     ast::{Item, Program},
     parse_source,
+    span::Spanned,
 };
+
+/// Elemento del AST junto con la ruta del archivo `.fr` donde fue declarado.
+#[derive(Debug, Clone)]
+pub struct LoadedItem {
+    pub file: PathBuf,
+    pub item: Spanned<Item>,
+}
+
+/// Proyecto multi-archivo cargado con sus archivos y elementos rastreados.
+#[derive(Debug, Clone)]
+pub struct LoadedProject {
+    pub entry: PathBuf,
+    pub files: Vec<PathBuf>,
+    pub items: Vec<LoadedItem>,
+    pub program: Program,
+}
 
 /// Carga un archivo `.fr` y resuelve recursivamente sus declaraciones `import "..."`
 /// en un único `Program` unificado, previniendo ciclos de importación.
 pub fn load_program_from_file(entry: &Path) -> Result<Program, CompileError> {
-    let abs_entry = fs::canonicalize(entry).map_err(|err| CompileError::IoError {
-        path: entry.display().to_string(),
-        message: err.to_string(),
-    })?;
+    let project = load_project_with_overrides(entry, &HashMap::new())?;
+    Ok(project.program)
+}
+
+/// Carga un proyecto multi-archivo `.fr` permitiendo sobrescribir el contenido de archivos
+/// abiertos en memoria (ideal para diagnósticos en vivo en `flowrust-lsp`).
+pub fn load_project_with_overrides(
+    entry: &Path,
+    overrides: &HashMap<PathBuf, String>,
+) -> Result<LoadedProject, CompileError> {
+    let abs_entry = fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf());
 
     let mut visited = HashSet::new();
     let mut stack = HashSet::new();
-    let mut items = Vec::new();
+    let mut files = Vec::new();
+    let mut loaded_items = Vec::new();
 
-    load_recursive(&abs_entry, &mut visited, &mut stack, &mut items)?;
-    Ok(Program { items })
+    load_recursive(
+        &abs_entry,
+        overrides,
+        &mut visited,
+        &mut stack,
+        &mut files,
+        &mut loaded_items,
+    )?;
+
+    let items = loaded_items.iter().map(|li| li.item.clone()).collect();
+    Ok(LoadedProject {
+        entry: abs_entry,
+        files,
+        items: loaded_items,
+        program: Program { items },
+    })
 }
 
 fn load_recursive(
     file_path: &Path,
+    overrides: &HashMap<PathBuf, String>,
     visited: &mut HashSet<PathBuf>,
     stack: &mut HashSet<PathBuf>,
-    out_items: &mut Vec<crate::span::Spanned<Item>>,
+    out_files: &mut Vec<PathBuf>,
+    out_items: &mut Vec<LoadedItem>,
 ) -> Result<(), CompileError> {
     if stack.contains(file_path) {
         return Err(CompileError::CodegenError {
@@ -42,10 +83,14 @@ fn load_recursive(
     }
 
     stack.insert(file_path.to_path_buf());
-    let src = fs::read_to_string(file_path).map_err(|err| CompileError::IoError {
-        path: file_path.display().to_string(),
-        message: err.to_string(),
-    })?;
+    let src = if let Some(mem) = overrides.get(file_path) {
+        mem.clone()
+    } else {
+        fs::read_to_string(file_path).map_err(|err| CompileError::IoError {
+            path: file_path.display().to_string(),
+            message: err.to_string(),
+        })?
+    };
     let program = parse_source(&src)?;
     let base_dir = file_path.parent().unwrap_or_else(|| Path::new("."));
 
@@ -56,14 +101,25 @@ fn load_recursive(
                 path: target.display().to_string(),
                 message: err.to_string(),
             })?;
-            load_recursive(&abs_target, visited, stack, out_items)?;
+            load_recursive(
+                &abs_target,
+                overrides,
+                visited,
+                stack,
+                out_files,
+                out_items,
+            )?;
         } else {
-            out_items.push(item);
+            out_items.push(LoadedItem {
+                file: file_path.to_path_buf(),
+                item,
+            });
         }
     }
 
     stack.remove(file_path);
     visited.insert(file_path.to_path_buf());
+    out_files.push(file_path.to_path_buf());
     Ok(())
 }
 

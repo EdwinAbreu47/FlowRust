@@ -17,7 +17,7 @@ Este documento centraliza el progreso técnico de **FlowRust**. Cada fase se mar
 
 ## Fase 1 — Lexer, Parser y AST (`flowrust-compiler`)
 - [x] Lexer con soporte para bloques `{ }`, saltos de línea significativos como separadores opcionales de sentencia (sin `;` obligatorio), comentarios `#` / `//`, strings e interpolación `f"..."`.
-- [x] Parser de tipos explícitos (`int`, `float`, `str`, `bool`, `list[T]`, `map[K, V]`, `Option[T]`, `Result[T, E]`, `Arc[T]`, `ref`, `mut`).
+- [x] Parser de tipos explícitos (`long`/`int`, `double`/`float`, `string`/`str`, `bool`, `byte`, `void`, `List[T]`/`list[T]`, `Dictionary[K, V]`/`map[K, V]`, `DateTime`, `Guid`, `Option[T]`, `Result[T, E]`, `Arc[T]`, `ref`, `mut`) y retornos con `:` o `->`.
 - [x] AST para `struct`, `entity`, `interface`, `fn`, `async fn`, `impl`, `mod` y atributos `@...`.
 - [x] Reporte de errores sintácticos con línea/columna clara y validación E2E contra `examples/tasks_api/src/main.fr` (`flowrust check`).
 
@@ -98,3 +98,57 @@ Este documento centraliza el progreso técnico de **FlowRust**. Cada fase se mar
 - [x] Sintaxis nativa `validator NombreValidator for TargetDto { rule_for(campo)... }` en `flowrust-compiler` (`lexer`, `ast`, `parser`, `typecheck`, `codegen`).
 - [x] Soporte en `flowrust-lsp`, gramática VS Code y ejemplo Vertical Slice (`examples/notes_vertical_slice`).
 - [x] Especificación `specs/14-fluent-validation.md`.
+
+---
+
+## Fase 16 — LSP Multi-archivo, Go-to-Definition y Rename (`v0.4`)
+- [x] `LoadedProject` y `load_project_with_overrides` en `loader.rs` para resolver `import`s con buffers en memoria.
+- [x] Diagnósticos, autocompletado y hover multi-archivo en `flowrust-lsp` (`compute_diagnostics_for_uri`, `compute_completions_with_state`, `compute_hover_with_state`).
+- [x] `textDocument/definition` (`F12`) y `textDocument/rename` (`F2`) en `flowrust-lsp` y `editors/vscode/extension.js`.
+- [x] Especificación `specs/15-lsp-multifile-and-navigation.md`.
+
+## Fase 17 — Typechecker Semántico Profundo (`v0.4`)
+- [x] Tabla de símbolos (`TypeEnv`) y scopes léxicos en `crates/flowrust-compiler/src/typecheck.rs`.
+- [x] Validación temprana de tipos en `let`, `return`, acceso a campos `expr.campo`, aridad de llamadas, condiciones `if`/`not` y exhaustividad de `match` sobre `enum`.
+- [x] Especificación `specs/16-deep-typechecker.md`.
+
+## Fase 18 — Ergonomía del Lenguaje `.fr` (`v0.4`)
+- [x] Coerción automática de literales `"..."` → `.to_string()` en campos `str`, `let x: str` y retornos `-> str`.
+- [x] Auto-`.as_ref()` para `self.db` / `state.db` (`Arc[DatabaseConnection]`) en llamadas SeaORM y `paginate_select`.
+- [x] Constructores ergonómicos de `*ActiveModel` con `Set(...)` y `..Default::default()` implícitos.
+- [x] Especificación `specs/17-language-ergonomics.md`.
+
+## Fase 19 — Primitivas Cloud Persistentes y Distribuidas (`v0.5`)
+- [x] `DatabaseJobStore` persistente en tabla `_flowrust_jobs` sobre SeaORM con estados y reintentos (`crates/flowrust-runtime/src/jobs.rs`).
+- [x] `RealtimeBackend` extensible y `RedisRealtimeBackend` bajo feature flag `redis-pubsub` (`crates/flowrust-runtime/src/ws.rs`).
+- [x] Especificación `specs/18-distributed-cloud-primitives.md`.
+
+---
+
+## Fase 20 — Loop Suscriptor en `RedisRealtimeBackend` (`v0.6`)
+- [x] Tarea en segundo plano `start_listener()` sobre `get_async_pubsub()` consumiendo `into_on_message()` y reenviando al `broadcast::Sender` local (`ws.rs`).
+- [x] Especificación `specs/19-redis-pubsub-subscriber.md`.
+
+## Fase 21 — Cableado Declarativo en `AppState` y `flowrust.toml` (`v0.6`)
+- [x] Campos `redis_url` y `realtime_channel` en `AppConfig` (`crates/flowrust-runtime/src/config.rs`).
+- [x] `CodegenConfig` en `codegen.rs` y lectura de `jobs_backend` / `realtime_backend` en `flowrust-cli` para inyectar `jobs` y `realtime` en `AppState`.
+- [x] Especificación `specs/20-declarative-cloud-wiring.md`.
+
+## Fase 22 — Suite E2E Automatizada en CI (`v0.6`)
+- [x] Workflow `.github/workflows/ci.yml` (`workspace-checks`, `examples-e2e` y `live-databases` con PostgreSQL 16 y MySQL 8).
+- [x] Especificación `specs/21-ci-e2e-suite.md`.
+
+## Fase 23 — Empaquetado `.vsix` y Releases Binarios (`v1.0`)
+- [x] `.vscodeignore` en `editors/vscode/` y workflow `.github/workflows/release.yml` para binarios multiplataforma + `.vsix`.
+- [x] Especificación `specs/22-packaging-and-distribution.md`.
+
+## Fase 24 — Interoperabilidad con Crates Externos (`[dependencies]` + `use`) (`v1.0`)
+- [x] `TokenKind::Use`, `Item::Use(String)` y emisión deduplicada en `flowrust-compiler`.
+- [x] Lectura e inyección de `[dependencies]` desde `flowrust.toml` hacia el `Cargo.toml` generado en `flowrust-cli`.
+- [x] Especificación `specs/23-external-crates-interop.md`.
+
+## Fase 25 — Sintaxis Moderna, Tipos Estándar y Ergonomía de Endpoints (`v1.0`)
+- [x] Retorno con `:` opcional en `parser.rs` (alternativa a `->`), extractores cortos (`state: AppState`, `id: Path[T]`, `q: Query[T]`, `dto: Validated[T]`) y `Entity.get_or_404(db, id)` en `codegen.rs`.
+- [x] Tipos estándar (`string`, `double`, `decimal`, `number`, `long`, `byte`, `void`, `List[T]`, `Array[T]`, `Dictionary[K, V]`, `Dict[K, V]`, `Map[K, V]`, `DateTime`, `Guid`/`Uuid`) en `codegen.rs` (incluyendo SQL ORM), `typecheck.rs`, `openapi.rs` y `flowrust-lsp`.
+- [x] `ApiResult[T]`, `ApiCreated[T]`, `ok()`, `created()`, `no_content()` y `Page.map(...)` en `flowrust-runtime`.
+- [x] Especificación `specs/24-modern-syntax-sugar.md`.
