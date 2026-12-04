@@ -109,15 +109,17 @@ function resolveLspBinary(context) {
     return configured;
   }
   const latestName = process.platform === 'win32' ? 'flowrust-lsp-latest.exe' : 'flowrust-lsp-latest';
-  const latestBundled = path.join(context.extensionPath, 'bin', latestName);
-  if (fs.existsSync(latestBundled)) {
-    return latestBundled;
-  }
   const exeName = process.platform === 'win32' ? 'flowrust-lsp.exe' : 'flowrust-lsp';
+  const latestBundled = path.join(context.extensionPath, 'bin', latestName);
   const bundled = path.join(context.extensionPath, 'bin', exeName);
-  if (fs.existsSync(bundled)) {
-    return bundled;
+
+  const hasLatest = fs.existsSync(latestBundled);
+  const hasBundled = fs.existsSync(bundled);
+  if (hasLatest && hasBundled) {
+    return fs.statSync(latestBundled).mtimeMs >= fs.statSync(bundled).mtimeMs ? latestBundled : bundled;
   }
+  if (hasLatest) return latestBundled;
+  if (hasBundled) return bundled;
   return configured;
 }
 

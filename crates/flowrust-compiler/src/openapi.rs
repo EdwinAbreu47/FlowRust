@@ -62,7 +62,8 @@ pub fn generate_openapi_json(program: &Program, title: &str, version: &str) -> S
                     for method in ["get", "post", "patch", "delete"] {
                         if let Some(sub_path) = find_string_attr(&f.sig.attrs, method) {
                             let full_path = join_paths(&group_prefix, &sub_path);
-                            let op = emit_operation(&m.name, method, f);
+                            let tag = resolve_operation_tag(m, &group_prefix, f);
+                            let op = emit_operation(&tag, method, f);
                             paths.entry(full_path).or_default().push(op);
                         }
                     }
@@ -376,4 +377,77 @@ mod tests {
         assert!(json.contains("\"minLength\": 3"));
         assert!(json.contains("\"format\": \"email\""));
     }
+
+    #[test]
+    fn groups_vertical_slice_endpoints_by_resource_tag_and_supports_tag_attr() {
+        let src = r#"
+@group("/api/v1/notes")
+mod create_note_route {
+    @post("/")
+    async fn create_note() -> Result[StatusCode, ApiError] {
+        return Ok(StatusCode.CREATED)
+    }
+}
+
+@group("/api/v1/notes")
+mod list_notes_route {
+    @get("/")
+    async fn list_notes() -> Result[StatusCode, ApiError] {
+        return Ok(StatusCode.OK)
+    }
+}
+
+@group("/api/v1/auth")
+@tag("Authentication")
+mod auth_login_route {
+    @post("/login")
+    async fn login() -> Result[StatusCode, ApiError] {
+        return Ok(StatusCode.OK)
+    }
+}
+"#;
+        let program = parse_source(src).unwrap();
+        let json = generate_openapi_json(&program, "Notes API", "0.1.0");
+        assert!(json.contains("\"tags\": [\"Notes\"]"));
+        assert!(json.contains("\"tags\": [\"Authentication\"]"));
+        assert!(!json.contains("create_note_route"));
+        assert!(!json.contains("list_notes_route"));
+    }
+}
+
+fn resolve_operation_tag(m: &ModDecl, group_prefix: &str, f: &FnDecl) -> String {
+    if let Some(explicit) = find_string_attr(&f.sig.attrs, "tag") {
+        return explicit;
+    }
+    if let Some(explicit) = find_string_attr(&m.attrs, "tag") {
+        return explicit;
+    }
+    let meaningful = group_prefix
+        .split('/')
+        .map(str::trim)
+        .filter(|seg| !seg.is_empty() && !seg.starts_with('{'))
+        .filter(|seg| !seg.eq_ignore_ascii_case("api") && !is_version_segment(seg))
+        .next_back();
+
+    match meaningful {
+        Some(seg) => seg
+            .split(['-', '_'])
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let mut chars = p.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<String>(),
+        None => m.name.clone(),
+    }
+}
+
+fn is_version_segment(seg: &str) -> bool {
+    let lower = seg.to_ascii_lowercase();
+    lower.starts_with('v')
+        && lower.len() >= 2
+        && lower[1..].chars().all(|c| c.is_ascii_digit())
 }
