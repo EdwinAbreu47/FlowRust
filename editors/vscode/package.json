@@ -3,7 +3,7 @@
   "displayName": "FlowRust Language Support",
   "description": "IDE completo para FlowRust (.fr): Sidebar Explorer, Outline, References (Shift+F12), Go-to-Definition (F12), Rename (F2), Quick Fixes (Ctrl+.), Snippets, Autocompletado contextual y CLI integrado.",
   "version": "0.3.0",
-  "publisher": "flowrust",
+  "publisher": "FlowRust",
   "license": "MIT",
   "repository": {
     "type": "git",
