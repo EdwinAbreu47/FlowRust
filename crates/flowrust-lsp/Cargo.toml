@@ -3,11 +3,17 @@ name = "flowrust-lsp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description.workspace = true
+repository.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 
 [[bin]]
 name = "flowrust-lsp"
 path = "src/main.rs"
 
 [dependencies]
-flowrust-compiler = { path = "../flowrust-compiler" }
+flowrust-compiler = { version = "0.1.0", path = "../flowrust-compiler" }
 serde_json.workspace = true

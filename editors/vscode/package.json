@@ -4,6 +4,20 @@
   "description": "IDE completo para FlowRust (.fr): Sidebar Explorer, Outline, References (Shift+F12), Go-to-Definition (F12), Rename (F2), Quick Fixes (Ctrl+.), Snippets, Autocompletado contextual y CLI integrado.",
   "version": "0.3.0",
   "publisher": "flowrust",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/flowrust/flowrust.git"
+  },
+  "homepage": "https://github.com/flowrust/flowrust",
+  "keywords": [
+    "flowrust",
+    "rust",
+    "axum",
+    "seaorm",
+    "fluentvalidation",
+    "vertical-slice"
+  ],
   "icon": "images/icon.png",
   "engines": {
     "vscode": "^1.85.0"
