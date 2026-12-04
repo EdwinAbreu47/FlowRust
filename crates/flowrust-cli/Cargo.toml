@@ -12,5 +12,5 @@ path = "src/main.rs"
 clap.workspace = true
 flowrust-compiler = { path = "../flowrust-compiler" }
 flowrust-runtime = { path = "../flowrust-runtime" }
-sea-orm.workspace = true
+sea-orm = { version = "1.1", features = ["sqlx-sqlite", "sqlx-postgres", "sqlx-mysql", "runtime-tokio-rustls", "macros"] }
 tokio.workspace = true
