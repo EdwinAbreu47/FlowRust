@@ -597,3 +597,56 @@ pre {
   .doc-pager { flex-direction: column; }
   .pager-btn { max-width: 100%; }
 }
+
+/* Highlight banner for global CLI installation */
+.install-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 22px;
+  padding: 18px 22px;
+  border-radius: var(--radius);
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.16), rgba(56, 189, 248, 0.10));
+  border: 1px solid rgba(249, 115, 22, 0.65);
+  border-left: 5px solid var(--accent);
+  box-shadow: 0 8px 28px rgba(249, 115, 22, 0.12);
+}
+.install-callout-info {
+  flex: 1 1 280px;
+}
+.install-callout-badge {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #090c12;
+  margin-bottom: 8px;
+}
+.install-callout-info p {
+  margin: 0;
+  color: var(--text);
+  font-size: 0.96rem;
+}
+.install-cmd {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #090c12;
+  border: 1px solid rgba(249, 115, 22, 0.5);
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  color: #fde68a;
+}
+.card.card-highlight {
+  border-color: rgba(249, 115, 22, 0.65);
+  background: linear-gradient(180deg, rgba(249, 115, 22, 0.09), var(--bg-elev));
+}
+

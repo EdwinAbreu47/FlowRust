@@ -21,6 +21,7 @@
         <a href="#comparator">Ejemplos</a>
         <a href="#architecture">Pilares</a>
         <a href="#mapping">Tipos .fr</a>
+        <a href="#config">Config .env</a>
         <a href="#quickstart">CLI</a>
         <a href="docs.html" class="nav-cta">Documentación</a>
         <a href="llms.txt">llms.txt</a>
@@ -46,33 +47,45 @@
     </section>
 
     <section id="install" class="section">
-      <h2 class="section-title">Primeros Pasos: Instala la Extensión y Crea tu Proyecto</h2>
+      <h2 class="section-title">Primeros Pasos: Requisitos, Instalación y Plantillas</h2>
       <p class="section-sub">
-        Antes de empezar, instala la extensión oficial de FlowRust desde la tienda de Visual Studio Code y el CLI con Cargo.
+        <strong>Requisito previo:</strong> tener instalado <a href="https://rustup.rs/" target="_blank" rel="noopener">Rust y Cargo</a> (con <code>~/.cargo/bin</code> o <code>%USERPROFILE%\.cargo\bin</code> en tu <code>PATH</code>). Si acabas de instalar Rust, reinicia tu terminal antes de continuar.
       </p>
+
+      <div class="install-callout">
+        <div class="install-callout-info">
+          <span class="install-callout-badge">Paso Obligatorio · Instalar CLI y LSP</span>
+          <p>Ejecuta este comando primero para habilitar <code>flowrust</code> desde cualquier carpeta y el soporte IDE en VS Code:</p>
+        </div>
+        <div class="install-cmd">
+          <code>cargo install flowrust-cli flowrust-lsp</code>
+          <button class="copy-btn" type="button" onclick="navigator.clipboard?.writeText('cargo install flowrust-cli flowrust-lsp'); this.textContent='¡Copiado!'; setTimeout(() => this.textContent='Copiar', 1500);">Copiar</button>
+        </div>
+      </div>
+
       <div class="cards">
-        <div class="card">
-          <div class="card-badge">Paso 1 · VS Code</div>
-          <h3>Instala la Extensión Oficial</h3>
+        <div class="card card-highlight">
+          <div class="card-badge">Paso 1 · Cargo (Obligatorio)</div>
+          <h3>Instala CLI y LSP Globalmente</h3>
           <p>
-            Busca <strong>FlowRust (.fr) Framework IDE</strong> (<code>FlowRust.flowrust</code>) en la tienda de VS Code o instálala con:
-            <code>code --install-extension FlowRust.flowrust</code>.
-            <a href="https://marketplace.visualstudio.com/items?itemName=FlowRust.flowrust" target="_blank" rel="noopener">Abrir en Marketplace →</a>
+            Habilita el comando <code>flowrust</code> desde cualquier carpeta y el servidor de lenguaje para el editor:
+            <code>cargo install flowrust-cli flowrust-lsp</code>
           </p>
         </div>
         <div class="card">
-          <div class="card-badge">Paso 2 · Cargo</div>
-          <h3>Instala CLI y LSP</h3>
+          <div class="card-badge">Paso 2 · VS Code</div>
+          <h3>Instala la Extensión Oficial</h3>
           <p>
-            Instala el compilador/CLI y el servidor de lenguaje globalmente desde <code>crates.io</code>:
-            <code>cargo install flowrust-cli flowrust-lsp</code>
+            Busca <strong>FlowRust (.fr) Framework IDE</strong> (<code>FlowRust.flowrust</code>) en la tienda de VS Code o ejecuta:
+            <code>code --install-extension FlowRust.flowrust</code>.
+            <a href="https://marketplace.visualstudio.com/items?itemName=FlowRust.flowrust" target="_blank" rel="noopener">Abrir en Marketplace →</a>
           </p>
         </div>
         <div class="card">
           <div class="card-badge">Paso 3A · En Blanco</div>
           <h3>Proyecto Básico (<code>basic</code>)</h3>
           <p>
-            Crea un proyecto limpio poniéndole el nombre que quieras (ej. <code>mi_app</code>):
+            Crea un proyecto mínimo poniéndole el nombre que quieras (ej. <code>mi_app</code>):
             <code>flowrust new mi_app</code>
           </p>
         </div>
@@ -84,6 +97,28 @@
             <code>flowrust new mi_api --template vertical-slice</code> y luego <code>cd mi_api</code> → <code>flowrust dev src/main.fr</code>
           </p>
         </div>
+      </div>
+
+      <div class="code-card" style="margin-top: 18px;">
+        <div class="code-header">
+          <span>Terminal (PowerShell / Bash) — Instalación y Uso Completo</span>
+          <div class="code-header-right">
+            <span class="tag-fr">Setup</span>
+          </div>
+        </div>
+        <pre># 1. Instalar CLI y Language Server desde crates.io (requiere Rust/Cargo)
+cargo install flowrust-cli flowrust-lsp
+
+# 2. Instalar la extensión oficial en VS Code
+code --install-extension FlowRust.flowrust
+
+# 3A. Crear un proyecto en blanco (cambia "mi_app" por tu nombre)
+flowrust new mi_app
+
+# 3B. O crear un proyecto completo con arquitectura Vertical Slice
+flowrust new mi_api --template vertical-slice
+cd mi_api
+flowrust dev src/main.fr</pre>
       </div>
     </section>
 
@@ -224,6 +259,117 @@
             </tr>
           </tbody>
         </table>
+      </div>
+    </section>
+
+    <section id="config" class="section">
+      <h2 class="section-title">Configuración: <code>.env</code>, Bases de Datos y <code>flowrust.toml</code></h2>
+      <p class="section-sub">
+        Configura el motor de base de datos, secretos JWT, CORS, Rate Limiting, Redis y crates externos de <code>crates.io</code> sin tocar código de infraestructura.
+      </p>
+
+      <div class="cards" style="margin-bottom: 20px;">
+        <article class="card">
+          <span class="card-badge">SQLite (Local / Dev)</span>
+          <h3>Base de Datos en Archivo</h3>
+          <p>En <code>flowrust.toml</code> usa <code>database_driver = "sqlite"</code> y en <code>.env</code>:</p>
+          <p style="margin-top: 8px;"><code>DATABASE_URL=sqlite://app.db?mode=rwc</code></p>
+        </article>
+        <article class="card">
+          <span class="card-badge">PostgreSQL (Producción)</span>
+          <h3>Conexión Postgres</h3>
+          <p>En <code>flowrust.toml</code> usa <code>database_driver = "postgres"</code> y en <code>.env</code>:</p>
+          <p style="margin-top: 8px;"><code>DATABASE_URL=postgres://user:pass@localhost:5432/mi_db</code></p>
+        </article>
+        <article class="card">
+          <span class="card-badge">MySQL / MariaDB</span>
+          <h3>Conexión MySQL</h3>
+          <p>En <code>flowrust.toml</code> usa <code>database_driver = "mysql"</code> y en <code>.env</code>:</p>
+          <p style="margin-top: 8px;"><code>DATABASE_URL=mysql://user:pass@localhost:3306/mi_db</code></p>
+        </article>
+      </div>
+
+      <div class="table-wrap" style="margin-bottom: 20px;">
+        <table class="mapping-table">
+          <thead>
+            <tr>
+              <th>Variable en <code>.env</code></th>
+              <th>Ejemplo / Por defecto</th>
+              <th>Descripción</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>DATABASE_URL</code></td>
+              <td><code>sqlite://app.db?mode=rwc</code></td>
+              <td>Cadena de conexión SQLite, PostgreSQL o MySQL</td>
+            </tr>
+            <tr>
+              <td><code>JWT_SECRET</code> / <code>JWT_TTL_SECONDS</code></td>
+              <td><code>mi-clave-secreta-32-chars</code> / <code>3600</code></td>
+              <td>Clave de firma HS256 y duración del token en segundos</td>
+            </tr>
+            <tr>
+              <td><code>SERVER_ADDR</code></td>
+              <td><code>127.0.0.1:3000</code></td>
+              <td>IP y puerto donde escucha la API</td>
+            </tr>
+            <tr>
+              <td><code>CORS_ORIGINS</code></td>
+              <td><code>http://localhost:3000,https://miapp.com</code></td>
+              <td>Orígenes permitidos separados por coma</td>
+            </tr>
+            <tr>
+              <td><code>RATE_LIMIT_MAX</code> / <code>RATE_LIMIT_WINDOW_SECS</code></td>
+              <td><code>100</code> / <code>60</code></td>
+              <td>Máximo de peticiones por ventana de tiempo (<code>429</code>)</td>
+            </tr>
+            <tr>
+              <td><code>REDIS_URL</code> / <code>REALTIME_CHANNEL</code></td>
+              <td><code>redis://127.0.0.1:6379</code> / <code>flowrust:realtime</code></td>
+              <td>Canal pub/sub distribuido cuando usas <code>realtime_backend = "redis"</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="compare-grid">
+        <div class="code-card card-fr">
+          <div class="code-header">
+            <span>.env (Ejemplo Completo)</span>
+            <div class="code-header-right">
+              <span class="tag-fr">.env</span>
+            </div>
+          </div>
+          <pre>DATABASE_URL=postgres://flowrust:secret@localhost:5432/mi_api
+JWT_SECRET=cambia-esta-clave-larga-en-produccion
+JWT_TTL_SECONDS=3600
+SERVER_ADDR=0.0.0.0:3000
+CORS_ORIGINS=http://localhost:3000,http://localhost:5173
+RATE_LIMIT_MAX=100
+RATE_LIMIT_WINDOW_SECS=60
+REDIS_URL=redis://127.0.0.1:6379
+REALTIME_CHANNEL=flowrust:realtime</pre>
+        </div>
+        <div class="code-card card-rs">
+          <div class="code-header">
+            <span>flowrust.toml (Drivers, Cloud y Crates Externos)</span>
+            <div class="code-header-right">
+              <span class="tag-rs">TOML</span>
+            </div>
+          </div>
+          <pre>[project]
+name = "mi_api"
+version = "0.1.0"
+entry = "src/main.fr"
+database_driver = "postgres"   # sqlite | postgres | mysql
+jobs_backend = "database"      # memory | database
+realtime_backend = "redis"     # memory | redis
+
+[dependencies]
+reqwest = { version = "0.12", features = ["json"] }
+chrono = { version = "0.4", features = ["serde"] }</pre>
+        </div>
       </div>
     </section>
 
