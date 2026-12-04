@@ -7,9 +7,9 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/flowrust/flowrust.git"
+    "url": "https://github.com/EdwinAbreu47/FlowRust.git"
   },
-  "homepage": "https://github.com/flowrust/flowrust",
+  "homepage": "https://edwinabreu47.github.io/FlowRust/",
   "keywords": [
     "flowrust",
     "rust",

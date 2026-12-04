@@ -13,8 +13,8 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "Expressive web DSL and full-stack framework compiled to native Rust (Axum, SeaORM, Tokio, Mediator, FluentValidation, JWT)"
-repository = "https://github.com/flowrust/flowrust"
-documentation = "https://github.com/flowrust/flowrust/tree/main/specs"
+repository = "https://github.com/EdwinAbreu47/FlowRust"
+documentation = "https://edwinabreu47.github.io/FlowRust/"
 keywords = ["web", "framework", "axum", "sea-orm", "dsl"]
 categories = ["web-programming::http-server", "compilers"]
 
