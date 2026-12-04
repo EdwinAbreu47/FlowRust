@@ -91,9 +91,9 @@ struct ListTasksHandler {
 impl QueryHandler[ListTasksQuery] for ListTasksHandler {
     async fn handle(ref self, query: ListTasksQuery): Result[List[TaskResponseDto], ApiError] {
         let rows = Task.find()
-            .filter(TaskColumn.OwnerId.eq(query.owner_id))
-            .all(self.db)
-            .await?
+        .filter(TaskColumn.OwnerId.eq(query.owner_id))
+        .all(self.db)
+        .await?
 
         let items = rows.into_iter().map(|t| TaskResponseDto {
             id: t.id,
@@ -129,8 +129,8 @@ struct AuthResponseDto {
 mod auth_routes {
     @post("/register")
     async fn register(
-        state: AppState,
-        dto: Validated[RegisterDto]
+    state: AppState,
+    dto: Validated[RegisterDto]
     ): ApiCreated[AuthResponseDto] {
         let hashed = hash_password(ref dto.password)?
         let user = UserActiveModel {
@@ -147,13 +147,13 @@ mod auth_routes {
 
     @post("/login")
     async fn login(
-        state: AppState,
-        dto: Validated[LoginDto]
+    state: AppState,
+    dto: Validated[LoginDto]
     ): ApiResult[AuthResponseDto] {
         let found = User.find()
-            .filter(UserColumn.Email.eq(dto.email))
-            .one(state.db)
-            .await?
+        .filter(UserColumn.Email.eq(dto.email))
+        .one(state.db)
+        .await?
 
         if found.is_none() {
             return Err(ApiError.unauthorized("Invalid credentials"))
@@ -183,8 +183,8 @@ mod tasks_routes {
     @get("/")
     @require_role("member")
     async fn list_my_tasks(
-        auth: AuthUser,
-        state: AppState
+    auth: AuthUser,
+    state: AppState
     ): ApiResult[List[TaskResponseDto]] {
         let items = state.mediator.query(ListTasksQuery {
             owner_id: auth.user_id()?,
@@ -195,9 +195,9 @@ mod tasks_routes {
     @post("/")
     @require_role("member")
     async fn create_task(
-        auth: AuthUser,
-        state: AppState,
-        dto: Validated[CreateTaskDto]
+    auth: AuthUser,
+    state: AppState,
+    dto: Validated[CreateTaskDto]
     ): ApiCreated[TaskResponseDto] {
         let cmd = CreateTaskCmd {
             title: dto.title,
@@ -210,9 +210,9 @@ mod tasks_routes {
     @delete("/{id}")
     @require_role("admin", "member")
     async fn delete_task(
-        auth: AuthUser,
-        state: AppState,
-        id: Path[long]
+    auth: AuthUser,
+    state: AppState,
+    id: Path[long]
     ): Result[StatusCode, ApiError] {
         let _owner_id = auth.user_id()?
         let _task = Task.get_or_404(state.db, id).await?

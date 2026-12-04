@@ -40,7 +40,7 @@ pub struct Migrator;
 impl Migrator {
     pub async fn ensure_history_table(db: &DatabaseConnection) -> Result<(), ApiError> {
         let backend = db.get_database_backend();
-        let sql = "CREATE TABLE IF NOT EXISTS _flowrust_migrations (id TEXT PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)";
+        let sql = "CREATE TABLE IF NOT EXISTS _flowrust_migrations (id VARCHAR(191) PRIMARY KEY NOT NULL, applied_at VARCHAR(64) NOT NULL)";
         db.execute(Statement::from_string(backend, sql.to_string()))
             .await?;
         Ok(())
@@ -84,9 +84,14 @@ impl Migrator {
             run_in_tx(db, |tx| {
                 Box::pin(async move {
                     tx.execute(Statement::from_string(backend, up_sql)).await?;
+                    let insert_sql = if backend == sea_orm::DbBackend::MySql {
+                        "INSERT INTO _flowrust_migrations (id, applied_at) VALUES (?, ?)"
+                    } else {
+                        "INSERT INTO _flowrust_migrations (id, applied_at) VALUES ($1, $2)"
+                    };
                     tx.execute(Statement::from_sql_and_values(
                         backend,
-                        "INSERT INTO _flowrust_migrations (id, applied_at) VALUES ($1, $2)",
+                        insert_sql,
                         [id_clone.into(), now.into()],
                     ))
                     .await?;
@@ -124,9 +129,14 @@ impl Migrator {
         run_in_tx(db, |tx| {
             Box::pin(async move {
                 tx.execute(Statement::from_string(backend, down_sql)).await?;
+                let delete_sql = if backend == sea_orm::DbBackend::MySql {
+                    "DELETE FROM _flowrust_migrations WHERE id = ?"
+                } else {
+                    "DELETE FROM _flowrust_migrations WHERE id = $1"
+                };
                 tx.execute(Statement::from_sql_and_values(
                     backend,
-                    "DELETE FROM _flowrust_migrations WHERE id = $1",
+                    delete_sql,
                     [id_clone.into()],
                 ))
                 .await?;

@@ -1366,11 +1366,19 @@ pub fn generate_migration_steps(program: &Program) -> Vec<(String, String, Strin
                 if has_attr(&f.node.attrs, "has_many") || has_attr(&f.node.attrs, "belongs_to") {
                     continue;
                 }
-                let mut col_def = format!("    {} {}", f.node.name, sql_type_for(&f.node.ty.node));
-                if has_attr(&f.node.attrs, "primary_key") {
+                let is_pk = has_attr(&f.node.attrs, "primary_key");
+                let is_unique = has_attr(&f.node.attrs, "unique");
+                let base_sql = sql_type_for(&f.node.ty.node);
+                let col_sql = if base_sql == "TEXT" && (is_pk || is_unique) {
+                    "VARCHAR(255)"
+                } else {
+                    base_sql
+                };
+                let mut col_def = format!("    {} {}", f.node.name, col_sql);
+                if is_pk {
                     col_def.push_str(" PRIMARY KEY");
                 }
-                if has_attr(&f.node.attrs, "unique") {
+                if is_unique {
                     col_def.push_str(" UNIQUE");
                 }
                 if !is_option_type(&f.node.ty.node) && !has_attr(&f.node.attrs, "nullable") {
@@ -1688,7 +1696,7 @@ entity Task {
 
         let sql = super::generate_migration_sql(&program);
         assert!(sql.contains("CREATE TABLE IF NOT EXISTS users"));
-        assert!(sql.contains("email TEXT UNIQUE NOT NULL"));
+        assert!(sql.contains("email VARCHAR(255) UNIQUE NOT NULL"));
         assert!(!sql.contains("tasks TEXT"));
     }
 
