@@ -1,0 +1,108 @@
+{
+  "SeaORM Entity": {
+    "prefix": "entity",
+    "body": [
+      "@table(\"${1:items}\")",
+      "entity ${2:Item} {",
+      "    @primary_key",
+      "    id: long",
+      "    ${3:title}: string",
+      "    $0",
+      "}"
+    ],
+    "description": "Crea una entidad SeaORM en FlowRust"
+  },
+  "DTO Struct": {
+    "prefix": "dto",
+    "body": [
+      "struct ${1:CreateItem}Dto {",
+      "    @not_empty",
+      "    ${2:title}: string",
+      "    $0",
+      "}"
+    ],
+    "description": "Crea un struct DTO con validaciones declarativas"
+  },
+  "FluentValidator": {
+    "prefix": "validator",
+    "body": [
+      "validator ${1:CreateItem}Validator for ${1:CreateItem}Dto {",
+      "    rule_for(${2:title})",
+      "        .not_empty()",
+      "        .min_len(${3:3})",
+      "        .with_message(\"${4:Campo inválido}\")",
+      "    $0",
+      "}"
+    ],
+    "description": "Crea un bloque FluentValidation para un DTO"
+  },
+  "Route POST": {
+    "prefix": "route-post",
+    "body": [
+      "@group(\"/api/v1/${1:items}\")",
+      "mod ${2:create_item}_route {",
+      "    @post(\"/\")",
+      "    @require_role(\"${3:member}\")",
+      "    async fn ${2:create_item}(",
+      "        auth: AuthUser,",
+      "        state: AppState,",
+      "        dto: Validated[${4:CreateItemDto}]",
+      "    ): ApiCreated[${5:ItemResponseDto}] {",
+      "        $0",
+      "    }",
+      "}"
+    ],
+    "description": "Crea un endpoint POST protegido con Validated[T] y ApiCreated[T]"
+  },
+  "Route GET": {
+    "prefix": "route-get",
+    "body": [
+      "@group(\"/api/v1/${1:items}\")",
+      "mod ${2:list_items}_route {",
+      "    @get(\"/\")",
+      "    @require_role(\"${3:member}\")",
+      "    async fn ${2:list_items}(",
+      "        auth: AuthUser,",
+      "        state: AppState,",
+      "        page_q: Query[PageQuery]",
+      "    ): ApiResult[Page[${4:ItemResponseDto}]] {",
+      "        $0",
+      "    }",
+      "}"
+    ],
+    "description": "Crea un endpoint GET paginado"
+  },
+  "Mediator Command": {
+    "prefix": "cmd",
+    "body": [
+      "struct ${1:CreateItem}Cmd {",
+      "    ${2:title}: string",
+      "}",
+      "",
+      "impl Command for ${1:CreateItem}Cmd {",
+      "    type Response = ${3:ItemResponseDto}",
+      "}",
+      "",
+      "struct ${1:CreateItem}Handler {",
+      "    db: Arc[DatabaseConnection]",
+      "}",
+      "",
+      "impl CommandHandler[${1:CreateItem}Cmd] for ${1:CreateItem}Handler {",
+      "    async fn handle(ref self, cmd: ${1:CreateItem}Cmd): Result[${3:ItemResponseDto}, ApiError] {",
+      "        $0",
+      "    }",
+      "}"
+    ],
+    "description": "Crea un Command y CommandHandler para Mediator"
+  },
+  "FlowRust Test": {
+    "prefix": "test",
+    "body": [
+      "test \"${1:valida comportamiento}\" {",
+      "    $0",
+      "    assert(${2:true})",
+      "}"
+    ],
+    "description": "Crea un bloque de prueba unitaria en FlowRust"
+  }
+}

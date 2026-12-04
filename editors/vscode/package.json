@@ -1,8 +1,8 @@
 {
   "name": "flowrust",
   "displayName": "FlowRust Language Support",
-  "description": "Soporte oficial para FlowRust (.fr): resaltado de sintaxis moderno, diagnósticos multi-archivo, autocompletado, hover, Go-to-Definition (F12), Rename (F2) y formateo vía flowrust-lsp.",
-  "version": "0.2.0",
+  "description": "IDE completo para FlowRust (.fr): Sidebar Explorer, Outline, References (Shift+F12), Go-to-Definition (F12), Rename (F2), Quick Fixes (Ctrl+.), Snippets, Autocompletado contextual y CLI integrado.",
+  "version": "0.3.0",
   "publisher": "flowrust",
   "icon": "images/icon.png",
   "engines": {
@@ -11,10 +11,12 @@
   "categories": [
     "Programming Languages",
     "Formatters",
-    "Linters"
+    "Linters",
+    "Snippets"
   ],
   "activationEvents": [
-    "onLanguage:flowrust"
+    "onLanguage:flowrust",
+    "onView:flowrust.projectExplorer"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -42,12 +44,69 @@
         "path": "./syntaxes/flowrust.tmLanguage.json"
       }
     ],
+    "snippets": [
+      {
+        "language": "flowrust",
+        "path": "./snippets/flowrust.json"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "flowrust-explorer",
+          "title": "FlowRust",
+          "icon": "images/icon.png"
+        }
+      ]
+    },
+    "views": {
+      "flowrust-explorer": [
+        {
+          "id": "flowrust.projectExplorer",
+          "name": "Endpoints, Entidades y Validators"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "flowrust.formatAndOrganize",
         "title": "FlowRust: Formatear y Reorganizar Archivo"
+      },
+      {
+        "command": "flowrust.refreshExplorer",
+        "title": "FlowRust: Actualizar Explorer",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "flowrust.runDev",
+        "title": "FlowRust: Iniciar Dev Server (Live Reload)"
+      },
+      {
+        "command": "flowrust.runTests",
+        "title": "FlowRust: Ejecutar Tests (flowrust test)"
+      },
+      {
+        "command": "flowrust.checkProject",
+        "title": "FlowRust: Verificar Proyecto (flowrust check)"
+      },
+      {
+        "command": "flowrust.openScalar",
+        "title": "FlowRust: Abrir Documentación Scalar (/docs)"
+      },
+      {
+        "command": "flowrust.newVerticalSlice",
+        "title": "FlowRust: Crear Nuevo Vertical Slice"
       }
     ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "flowrust.refreshExplorer",
+          "when": "view == flowrust.projectExplorer",
+          "group": "navigation"
+        }
+      ]
+    },
     "configuration": {
       "title": "FlowRust",
       "properties": {

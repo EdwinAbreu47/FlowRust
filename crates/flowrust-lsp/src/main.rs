@@ -4,8 +4,10 @@ use std::io::{self, BufRead, BufReader, Write};
 
 use serde_json::{Value, json};
 use server::{
-    LspState, compute_completions_with_state, compute_definition, compute_diagnostics_for_uri,
-    compute_formatting_edits, compute_hover_with_state, compute_rename, uri_to_path,
+    LspState, compute_code_actions, compute_completions_at, compute_definition,
+    compute_diagnostics_for_uri, compute_document_symbols, compute_formatting_edits,
+    compute_hover_with_state, compute_project_overview, compute_references, compute_rename,
+    uri_to_path,
 };
 
 fn main() {
@@ -31,9 +33,12 @@ fn main() {
                         "result": {
                             "capabilities": {
                                 "textDocumentSync": 1,
-                                "completionProvider": { "triggerCharacters": ["@", "."] },
+                                "completionProvider": { "triggerCharacters": ["@", ".", "("] },
                                 "hoverProvider": true,
                                 "definitionProvider": true,
+                                "referencesProvider": true,
+                                "documentSymbolProvider": true,
+                                "codeActionProvider": true,
                                 "renameProvider": true,
                                 "documentFormattingProvider": true
                             },
@@ -90,8 +95,16 @@ fn main() {
                         .pointer("/params/textDocument/uri")
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let line = msg
+                        .pointer("/params/position/line")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let ch = msg
+                        .pointer("/params/position/character")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
                     let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
-                    let items = compute_completions_with_state(&state, uri, text);
+                    let items = compute_completions_at(&state, uri, text, line, ch);
                     let _ = write_lsp_message(
                         &mut writer,
                         &json!({ "jsonrpc": "2.0", "id": req_id, "result": items }),
@@ -182,6 +195,74 @@ fn main() {
                     let _ = write_lsp_message(
                         &mut writer,
                         &json!({ "jsonrpc": "2.0", "id": req_id, "result": edits }),
+                    );
+                }
+            }
+            "textDocument/documentSymbol" => {
+                if let Some(req_id) = id {
+                    let uri = msg
+                        .pointer("/params/textDocument/uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
+                    let symbols = compute_document_symbols(text);
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": symbols }),
+                    );
+                }
+            }
+            "textDocument/references" => {
+                if let Some(req_id) = id {
+                    let uri = msg
+                        .pointer("/params/textDocument/uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let line = msg
+                        .pointer("/params/position/line")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let ch = msg
+                        .pointer("/params/position/character")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
+                    let refs = compute_references(&state, uri, text, line, ch);
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": refs }),
+                    );
+                }
+            }
+            "textDocument/codeAction" => {
+                if let Some(req_id) = id {
+                    let uri = msg
+                        .pointer("/params/textDocument/uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let line = msg
+                        .pointer("/params/range/start/line")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
+                    let actions = compute_code_actions(uri, text, line);
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": actions }),
+                    );
+                }
+            }
+            "flowrust/projectOverview" => {
+                if let Some(req_id) = id {
+                    let uri = msg
+                        .pointer("/params/uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let text = state.documents.get(uri).map(String::as_str).unwrap_or("");
+                    let overview = compute_project_overview(&state, uri, text);
+                    let _ = write_lsp_message(
+                        &mut writer,
+                        &json!({ "jsonrpc": "2.0", "id": req_id, "result": overview }),
                     );
                 }
             }

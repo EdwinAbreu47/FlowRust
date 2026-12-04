@@ -492,22 +492,7 @@ pub fn compute_rename(
         return None;
     }
 
-    let mut file_sources: Vec<(String, String)> = Vec::new();
-    if let Some(project) = load_workspace_project(state, uri) {
-        for file_path in &project.files {
-            let file_uri = path_to_uri(file_path);
-            let content = state
-                .documents
-                .get(&file_uri)
-                .cloned()
-                .or_else(|| fs::read_to_string(file_path).ok());
-            if let Some(src) = content {
-                file_sources.push((file_uri, src));
-            }
-        }
-    } else {
-        file_sources.push((uri.to_string(), text.to_string()));
-    }
+    let file_sources = collect_workspace_sources(state, uri, text);
 
     let mut changes = serde_json::Map::new();
     for (file_uri, src) in file_sources {
@@ -600,6 +585,646 @@ fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '@'
 }
 
+fn collect_workspace_sources(state: &LspState, uri: &str, text: &str) -> Vec<(String, String)> {
+    let mut file_sources = Vec::new();
+    if let Some(project) = load_workspace_project(state, uri) {
+        for file_path in &project.files {
+            let file_uri = path_to_uri(file_path);
+            let content = state
+                .documents
+                .get(&file_uri)
+                .cloned()
+                .or_else(|| fs::read_to_string(file_path).ok());
+            if let Some(src) = content {
+                file_sources.push((file_uri, src));
+            }
+        }
+    } else {
+        file_sources.push((uri.to_string(), text.to_string()));
+    }
+    file_sources
+}
+
+/// Autocompletado contextual considerando la posición del cursor (`rule_for(...)`, `Column.`, `RuleBuilder`).
+pub fn compute_completions_at(
+    state: &LspState,
+    uri: &str,
+    text: &str,
+    line: usize,
+    character: usize,
+) -> Vec<Value> {
+    if let Some(line_str) = text.lines().nth(line) {
+        let prefix: String = line_str.chars().take(character).collect();
+        let trimmed = prefix.trim_end();
+
+        // 1. Dentro de `rule_for(` en un bloque `validator X for TargetDto`
+        if trimmed.ends_with("rule_for(")
+            && let Some(target_dto) = find_enclosing_validator_target(text, line)
+            && let Some(fields) = find_struct_fields_in_workspace(state, uri, text, &target_dto)
+        {
+            return fields
+                .into_iter()
+                .map(|f| {
+                    json!({
+                        "label": f,
+                        "kind": 5,
+                        "detail": format!("Campo de {target_dto}")
+                    })
+                })
+                .collect();
+        }
+
+        // 2. Cadena fluida tras `rule_for(...).` o continuación de regla
+        if is_in_validator_chain(text, line, trimmed) {
+            return fluent_rule_completions();
+        }
+
+        // 3. Columnas de entidad tras `<Entity>Column.`
+        if let Some(entity_name) = extract_column_prefix(trimmed)
+            && let Some(fields) = find_struct_fields_in_workspace(state, uri, text, &entity_name)
+        {
+            return fields
+                .into_iter()
+                .map(|f| {
+                    let col = to_pascal_case(&f);
+                    json!({
+                        "label": col,
+                        "kind": 20,
+                        "detail": format!("Columna de {entity_name}")
+                    })
+                })
+                .collect();
+        }
+    }
+
+    compute_completions_with_state(state, uri, text)
+}
+
+fn find_enclosing_validator_target(text: &str, cursor_line: usize) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    for idx in (0..=cursor_line.min(lines.len().saturating_sub(1))).rev() {
+        let l = lines[idx].trim();
+        if l.starts_with("validator ") && l.contains(" for ") {
+            let after_for = l.split(" for ").nth(1)?;
+            let target = after_for.split(|c: char| !is_ident_char(c)).next()?.trim();
+            if !target.is_empty() {
+                return Some(target.to_string());
+            }
+        }
+        if l == "}" && idx < cursor_line {
+            // heurística simple: si encontramos cierre a nivel raíz antes de otro validator
+        }
+    }
+    None
+}
+
+fn is_in_validator_chain(text: &str, cursor_line: usize, trimmed_prefix: &str) -> bool {
+    if !trimmed_prefix.ends_with('.') {
+        return false;
+    }
+    if trimmed_prefix.contains("rule_for(") {
+        return true;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let prev = cursor_line.checked_sub(1).and_then(|i| lines.get(i)).map(|s| s.trim()).unwrap_or("");
+    (prev.starts_with("rule_for(") || prev.starts_with('.'))
+        && find_enclosing_validator_target(text, cursor_line).is_some()
+}
+
+fn fluent_rule_completions() -> Vec<Value> {
+    [
+        ("not_empty()", "El campo o colección no puede estar vacío"),
+        ("not_blank()", "No puede contener solo espacios en blanco"),
+        ("min_len(3)", "Longitud mínima de caracteres"),
+        ("max_len(120)", "Longitud máxima de caracteres"),
+        ("length_between(3, 120)", "Longitud entre mínimo y máximo"),
+        ("email()", "Formato de correo electrónico válido"),
+        ("starts_with(\"\")", "Debe iniciar con el prefijo dado"),
+        ("ends_with(\"\")", "Debe terminar con el sufijo dado"),
+        ("contains(\"\")", "Debe contener la subcadena"),
+        ("alphanumeric()", "Solo caracteres alfanuméricos"),
+        ("digits_only()", "Solo dígitos numéricos"),
+        ("greater_than(0)", "Valor numérico mayor que"),
+        ("less_than(100)", "Valor numérico menor que"),
+        ("inclusive_between(1, 100)", "Rango numérico inclusivo"),
+        ("min_items(1)", "Mínimo de elementos en lista"),
+        ("must(|v| true, \"Mensaje\")", "Predicado personalizado"),
+        ("when(cond)", "Aplica regla solo si se cumple condición"),
+        ("unless(cond)", "Aplica regla solo si no se cumple condición"),
+        ("with_message(\"Mensaje\")", "Mensaje de error personalizado"),
+        ("with_code(\"CODE\")", "Código de error personalizado"),
+    ]
+    .into_iter()
+    .map(|(label, detail)| json!({ "label": label, "kind": 2, "detail": detail }))
+    .collect()
+}
+
+fn extract_column_prefix(trimmed: &str) -> Option<String> {
+    let without_dot = trimmed.strip_suffix('.')?;
+    let ident: String = without_dot
+        .chars()
+        .rev()
+        .take_while(|c| is_ident_char(*c))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    ident.strip_suffix("Column").map(str::to_string)
+}
+
+fn find_struct_fields_in_workspace(
+    state: &LspState,
+    uri: &str,
+    text: &str,
+    type_name: &str,
+) -> Option<Vec<String>> {
+    let mut programs = Vec::new();
+    if let Ok(p) = parse_source(text) {
+        programs.push(p);
+    }
+    if let Some(project) = load_workspace_project(state, uri) {
+        programs.push(project.program);
+    }
+    for prog in programs {
+        for item in prog.items {
+            match item.node {
+                Item::Struct(s) if s.name == type_name => {
+                    return Some(s.fields.into_iter().map(|f| f.node.name).collect());
+                }
+                Item::Entity(e) if e.name == type_name => {
+                    return Some(e.fields.into_iter().map(|f| f.node.name).collect());
+                }
+                _ => {}
+            }
+        }
+    }
+    scan_fields_fallback(text, type_name)
+}
+
+fn scan_fields_fallback(text: &str, type_name: &str) -> Option<Vec<String>> {
+    let mut in_target = false;
+    let mut fields = Vec::new();
+    for raw in text.lines() {
+        let l = raw.trim();
+        if !in_target {
+            if l.starts_with(&format!("struct {type_name} "))
+                || l.starts_with(&format!("struct {type_name}{{"))
+                || l.starts_with(&format!("entity {type_name} "))
+                || l.starts_with(&format!("entity {type_name}{{"))
+            {
+                in_target = true;
+            }
+            continue;
+        }
+        if l.starts_with('}') {
+            break;
+        }
+        if l.starts_with('@') || l.starts_with('#') || l.starts_with("//") || l.is_empty() {
+            continue;
+        }
+        if let Some((name, _)) = l.split_once(':') {
+            let field = name.trim();
+            if !field.is_empty() && field.chars().all(is_ident_char) {
+                fields.push(field.to_string());
+            }
+        }
+    }
+    if fields.is_empty() { None } else { Some(fields) }
+}
+
+fn to_pascal_case(s: &str) -> String {
+    s.split('_')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut chars = p.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+/// Genera símbolos jerárquicos (`textDocument/documentSymbol`) para Outline y breadcrumbs.
+pub fn compute_document_symbols(text: &str) -> Vec<Value> {
+    let Ok(program) = parse_source(text) else {
+        return Vec::new();
+    };
+    let mut symbols = Vec::new();
+    for item in &program.items {
+        let l0 = item.span.line.saturating_sub(1);
+        let c0 = item.span.col.saturating_sub(1);
+        let range = json!({
+            "start": { "line": l0, "character": c0 },
+            "end": { "line": l0, "character": c0 + 1 }
+        });
+        match &item.node {
+            Item::Entity(e) => {
+                let children: Vec<Value> = e
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let fl = f.span.line.saturating_sub(1);
+                        let fc = f.span.col.saturating_sub(1);
+                        let r = json!({
+                            "start": { "line": fl, "character": fc },
+                            "end": { "line": fl, "character": fc + f.node.name.len() }
+                        });
+                        json!({
+                            "name": f.node.name,
+                            "kind": 8,
+                            "range": r,
+                            "selectionRange": r
+                        })
+                    })
+                    .collect();
+                symbols.push(json!({
+                    "name": e.name,
+                    "detail": "entity",
+                    "kind": 5,
+                    "range": range,
+                    "selectionRange": range,
+                    "children": children
+                }));
+            }
+            Item::Struct(s) => {
+                let children: Vec<Value> = s
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let fl = f.span.line.saturating_sub(1);
+                        let fc = f.span.col.saturating_sub(1);
+                        let r = json!({
+                            "start": { "line": fl, "character": fc },
+                            "end": { "line": fl, "character": fc + f.node.name.len() }
+                        });
+                        json!({
+                            "name": f.node.name,
+                            "kind": 8,
+                            "range": r,
+                            "selectionRange": r
+                        })
+                    })
+                    .collect();
+                symbols.push(json!({
+                    "name": s.name,
+                    "detail": "struct",
+                    "kind": 23,
+                    "range": range,
+                    "selectionRange": range,
+                    "children": children
+                }));
+            }
+            Item::Validator(v) => {
+                symbols.push(json!({
+                    "name": v.name,
+                    "detail": format!("validator for {}", v.target),
+                    "kind": 5,
+                    "range": range,
+                    "selectionRange": range
+                }));
+            }
+            Item::Enum(e) => {
+                symbols.push(json!({
+                    "name": e.name,
+                    "detail": "enum",
+                    "kind": 10,
+                    "range": range,
+                    "selectionRange": range
+                }));
+            }
+            Item::Interface(i) => {
+                symbols.push(json!({
+                    "name": i.name,
+                    "detail": "interface",
+                    "kind": 11,
+                    "range": range,
+                    "selectionRange": range
+                }));
+            }
+            Item::Mod(m) => {
+                let children: Vec<Value> = m
+                    .items
+                    .iter()
+                    .filter_map(|sub| {
+                        if let Item::Function(f) = &sub.node {
+                            let fl = sub.span.line.saturating_sub(1);
+                            let fc = sub.span.col.saturating_sub(1);
+                            let r = json!({
+                                "start": { "line": fl, "character": fc },
+                                "end": { "line": fl, "character": fc + f.sig.name.len() }
+                            });
+                            Some(json!({
+                                "name": f.sig.name,
+                                "kind": 12,
+                                "range": r,
+                                "selectionRange": r
+                            }))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                symbols.push(json!({
+                    "name": m.name,
+                    "detail": "mod",
+                    "kind": 2,
+                    "range": range,
+                    "selectionRange": range,
+                    "children": children
+                }));
+            }
+            Item::Function(f) => {
+                symbols.push(json!({
+                    "name": f.sig.name,
+                    "detail": "fn",
+                    "kind": 12,
+                    "range": range,
+                    "selectionRange": range
+                }));
+            }
+            Item::Test(t) => {
+                symbols.push(json!({
+                    "name": format!("test \"{}\"", t.name),
+                    "detail": "test",
+                    "kind": 12,
+                    "range": range,
+                    "selectionRange": range
+                }));
+            }
+            _ => {}
+        }
+    }
+    symbols
+}
+
+/// Encuentra todas las referencias (`textDocument/references`) de un símbolo en el proyecto.
+pub fn compute_references(
+    state: &LspState,
+    uri: &str,
+    text: &str,
+    line: usize,
+    character: usize,
+) -> Vec<Value> {
+    let Some(line_str) = text.lines().nth(line) else {
+        return Vec::new();
+    };
+    let Some(word) = extract_word_at(line_str, character) else {
+        return Vec::new();
+    };
+    if word.starts_with('@') {
+        return Vec::new();
+    }
+
+    let mut locations = Vec::new();
+    for (file_uri, src) in collect_workspace_sources(state, uri, text) {
+        for (line_idx, line_txt) in src.lines().enumerate() {
+            for col in find_word_occurrences(line_txt, &word) {
+                locations.push(json!({
+                    "uri": file_uri,
+                    "range": {
+                        "start": { "line": line_idx, "character": col },
+                        "end": { "line": line_idx, "character": col + word.len() }
+                    }
+                }));
+            }
+        }
+    }
+    locations
+}
+
+/// Genera Quick Fixes (`textDocument/codeAction`) para DTOs sin validator y rutas con `@require_role`.
+pub fn compute_code_actions(uri: &str, text: &str, range_start_line: usize) -> Vec<Value> {
+    let Ok(program) = parse_source(text) else {
+        return Vec::new();
+    };
+    let mut actions = Vec::new();
+
+    let existing_validators: HashSet<String> = program
+        .items
+        .iter()
+        .filter_map(|it| match &it.node {
+            Item::Validator(v) => Some(v.target.clone()),
+            _ => None,
+        })
+        .collect();
+
+    for item in &program.items {
+        if let Item::Struct(s) = &item.node
+            && s.name.ends_with("Dto")
+            && !existing_validators.contains(&s.name)
+            && !s.fields.is_empty()
+        {
+            let validator_name = format!("{}Validator", s.name.trim_end_matches("Dto"));
+            let mut snippet = format!("\nvalidator {validator_name} for {} {{\n", s.name);
+            for f in &s.fields {
+                snippet.push_str(&format!("    rule_for({}).not_empty()\n", f.node.name));
+            }
+            snippet.push_str("}\n");
+
+            let insert_line = text.lines().count();
+            actions.push(json!({
+                "title": format!("FlowRust: Generar {validator_name} para {}", s.name),
+                "kind": "quickfix",
+                "edit": {
+                    "changes": {
+                        uri: [{
+                            "range": {
+                                "start": { "line": insert_line, "character": 0 },
+                                "end": { "line": insert_line, "character": 0 }
+                            },
+                            "newText": snippet
+                        }]
+                    }
+                }
+            }));
+        }
+
+        if let Item::Mod(m) = &item.node {
+            for sub in &m.items {
+                if let Item::Function(f) = &sub.node
+                    && sub.span.line.saturating_sub(1).abs_diff(range_start_line) <= 5
+                {
+                    let has_role = f.sig.attrs.iter().any(|a| a.node.name == "require_role");
+                    let has_auth = f.sig.params.iter().any(|p| match &p.node {
+                        flowrust_compiler::ast::Param::Typed { ty, .. } => matches!(
+                            &ty.node,
+                            flowrust_compiler::ast::TypeExpr::Named { path, .. } if path.last().map(String::as_str) == Some("AuthUser")
+                        ),
+                        _ => false,
+                    });
+                    if has_role && !has_auth {
+                        let fn_line = sub.span.line.saturating_sub(1);
+                        if let Some(line_txt) = text.lines().nth(fn_line)
+                            && let Some(paren_idx) = line_txt.find('(')
+                        {
+                            let insert_text = if f.sig.params.is_empty() {
+                                "auth: AuthUser".to_string()
+                            } else {
+                                "auth: AuthUser, ".to_string()
+                            };
+                            actions.push(json!({
+                                "title": "FlowRust: Agregar parámetro auth: AuthUser",
+                                "kind": "quickfix",
+                                "edit": {
+                                    "changes": {
+                                        uri: [{
+                                            "range": {
+                                                "start": { "line": fn_line, "character": paren_idx + 1 },
+                                                "end": { "line": fn_line, "character": paren_idx + 1 }
+                                            },
+                                            "newText": insert_text
+                                        }]
+                                    }
+                                }
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    actions
+}
+
+/// Resumen estructural del proyecto para el Sidebar Explorer de VS Code.
+pub fn compute_project_overview(state: &LspState, uri: &str, text: &str) -> Value {
+    let mut endpoints = Vec::new();
+    let mut entities = Vec::new();
+    let mut validators = Vec::new();
+    let mut tests = Vec::new();
+
+    for (file_uri, src) in collect_workspace_sources(state, uri, text) {
+        let Ok(prog) = parse_source(&src) else {
+            continue;
+        };
+        for item in &prog.items {
+            match &item.node {
+                Item::Entity(e) => {
+                    let table = e
+                        .attrs
+                        .iter()
+                        .find(|a| a.node.name == "table")
+                        .and_then(|a| match a.node.args.first() {
+                            Some(flowrust_compiler::ast::AttrArg::Positional(sp)) => {
+                                match &sp.node {
+                                    flowrust_compiler::ast::Expr::Str(s) => Some(s.clone()),
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| e.name.to_lowercase());
+                    entities.push(json!({
+                        "name": e.name,
+                        "table": table,
+                        "fields": e.fields.len(),
+                        "uri": file_uri,
+                        "line": item.span.line.saturating_sub(1)
+                    }));
+                }
+                Item::Validator(v) => {
+                    validators.push(json!({
+                        "name": v.name,
+                        "target": v.target,
+                        "rules": v.rules.len(),
+                        "uri": file_uri,
+                        "line": item.span.line.saturating_sub(1)
+                    }));
+                }
+                Item::Test(t) => {
+                    tests.push(json!({
+                        "name": t.name,
+                        "uri": file_uri,
+                        "line": item.span.line.saturating_sub(1)
+                    }));
+                }
+                Item::Mod(m) => {
+                    let group_prefix = m
+                        .attrs
+                        .iter()
+                        .find(|a| a.node.name == "group")
+                        .and_then(|a| match a.node.args.first() {
+                            Some(flowrust_compiler::ast::AttrArg::Positional(sp)) => {
+                                match &sp.node {
+                                    flowrust_compiler::ast::Expr::Str(s) => Some(s.clone()),
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        });
+                    if let Some(prefix) = group_prefix {
+                        let resource = derive_resource_tag(&prefix, &m.name);
+                        for sub in &m.items {
+                            if let Item::Function(f) = &sub.node {
+                                for method in ["get", "post", "patch", "delete"] {
+                                    if let Some(sub_path) = f
+                                        .sig
+                                        .attrs
+                                        .iter()
+                                        .find(|a| a.node.name == method)
+                                        .and_then(|a| match a.node.args.first() {
+                                            Some(flowrust_compiler::ast::AttrArg::Positional(sp)) => {
+                                                match &sp.node {
+                                                    flowrust_compiler::ast::Expr::Str(s) => Some(s.clone()),
+                                                    _ => None,
+                                                }
+                                            }
+                                            _ => None,
+                                        })
+                                    {
+                                        let p = prefix.trim_end_matches('/');
+                                        let full = if sub_path == "/" || sub_path.is_empty() {
+                                            p.to_string()
+                                        } else if sub_path.starts_with('/') {
+                                            format!("{p}{sub_path}")
+                                        } else {
+                                            format!("{p}/{sub_path}")
+                                        };
+                                        endpoints.push(json!({
+                                            "group": resource,
+                                            "method": method.to_uppercase(),
+                                            "path": full,
+                                            "name": f.sig.name,
+                                            "uri": file_uri,
+                                            "line": sub.span.line.saturating_sub(1)
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    json!({
+        "endpoints": endpoints,
+        "entities": entities,
+        "validators": validators,
+        "tests": tests
+    })
+}
+
+fn derive_resource_tag(prefix: &str, mod_name: &str) -> String {
+    let seg = prefix
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('{'))
+        .filter(|s| {
+            let l = s.to_ascii_lowercase();
+            l != "api" && !(l.starts_with('v') && l.len() >= 2 && l[1..].chars().all(|c| c.is_ascii_digit()))
+        })
+        .next_back();
+    match seg {
+        Some(s) => to_pascal_case(&s.replace('-', "_")),
+        None => mod_name.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,5 +1287,63 @@ mod tests {
         assert!(rename["changes"][&dto_uri].is_array());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lsp_supports_symbols_references_contextual_completion_code_actions_and_overview() {
+        let src = r#"@table("notes")
+entity Note {
+    @primary_key
+    id: long
+    title: string
+}
+
+struct CreateNoteDto {
+    title: string
+    archived: bool
+}
+
+validator CreateNoteValidator for CreateNoteDto {
+    rule_for(
+}
+
+@group("/api/v1/notes")
+mod create_note_route {
+    @post("/")
+    @require_role("member")
+    async fn create_note(state: AppState): ApiCreated[Note] {
+        let q = NoteColumn.
+        return created(state)
+    }
+}
+"#;
+        let state = LspState::default();
+        let uri = "file:///demo/main.fr";
+
+        // 1. Autocompletado contextual dentro de `rule_for(` -> campos de CreateNoteDto
+        let rule_comps = compute_completions_at(&state, uri, src, 13, 13);
+        assert!(rule_comps.iter().any(|c| c["label"] == "title"));
+        assert!(rule_comps.iter().any(|c| c["label"] == "archived"));
+
+        // 2. Autocompletado de columnas tras `NoteColumn.`
+        let col_comps = compute_completions_at(&state, uri, src, 21, 27);
+        assert!(col_comps.iter().any(|c| c["label"] == "Title"));
+
+        // 3. Document symbols & overview sobre fuente válida
+        let valid_src = src.replace("rule_for(\n", "rule_for(title).not_empty()\n").replace("NoteColumn.\n", "NoteColumn.Title\n");
+        let symbols = compute_document_symbols(&valid_src);
+        assert!(symbols.iter().any(|s| s["name"] == "Note"));
+        assert!(symbols.iter().any(|s| s["name"] == "CreateNoteValidator"));
+
+        let refs = compute_references(&state, uri, &valid_src, 7, 7);
+        assert!(refs.len() >= 2);
+
+        let actions = compute_code_actions(uri, &valid_src, 20);
+        assert!(actions.iter().any(|a| a["title"].as_str().unwrap().contains("auth: AuthUser")));
+
+        let overview = compute_project_overview(&state, uri, &valid_src);
+        assert_eq!(overview["endpoints"][0]["group"], "Notes");
+        assert_eq!(overview["entities"][0]["name"], "Note");
+        assert_eq!(overview["validators"][0]["name"], "CreateNoteValidator");
     }
 }

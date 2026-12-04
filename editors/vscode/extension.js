@@ -151,20 +151,22 @@ function activate(context) {
     vscode.languages.registerCompletionItemProvider(
       'flowrust',
       {
-        async provideCompletionItems(doc) {
+        async provideCompletionItems(doc, pos) {
           const items = await client.request('textDocument/completion', {
             textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
           });
           if (!Array.isArray(items)) return [];
           return items.map((it) => {
-            const ci = new vscode.CompletionItem(it.label);
+            const ci = new vscode.CompletionItem(it.label, it.kind);
             ci.detail = it.detail;
             return ci;
           });
         },
       },
       '@',
-      '.'
+      '.',
+      '('
     ),
     vscode.languages.registerHoverProvider('flowrust', {
       async provideHover(doc, pos) {
@@ -216,6 +218,76 @@ function activate(context) {
         return applyFormatting(client, doc);
       },
     }),
+    vscode.languages.registerDocumentSymbolProvider('flowrust', {
+      async provideDocumentSymbols(doc) {
+        const res = await client.request('textDocument/documentSymbol', {
+          textDocument: { uri: doc.uri.toString() },
+        });
+        if (!Array.isArray(res)) return [];
+        const toSymbol = (s) => {
+          const r = new vscode.Range(s.range.start.line, s.range.start.character, s.range.end.line, s.range.end.character);
+          const sr = new vscode.Range(
+            s.selectionRange.start.line,
+            s.selectionRange.start.character,
+            s.selectionRange.end.line,
+            s.selectionRange.end.character
+          );
+          const sym = new vscode.DocumentSymbol(s.name, s.detail || '', s.kind || vscode.SymbolKind.Function, r, sr);
+          if (Array.isArray(s.children)) {
+            sym.children = s.children.map(toSymbol);
+          }
+          return sym;
+        };
+        return res.map(toSymbol);
+      },
+    }),
+    vscode.languages.registerReferenceProvider('flowrust', {
+      async provideReferences(doc, pos) {
+        const res = await client.request('textDocument/references', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map(
+          (loc) =>
+            new vscode.Location(
+              vscode.Uri.parse(loc.uri),
+              new vscode.Range(loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character)
+            )
+        );
+      },
+    }),
+    vscode.languages.registerCodeActionsProvider('flowrust', {
+      async provideCodeActions(doc, range) {
+        const res = await client.request('textDocument/codeAction', {
+          textDocument: { uri: doc.uri.toString() },
+          range: {
+            start: { line: range.start.line, character: range.start.character },
+            end: { line: range.end.line, character: range.end.character },
+          },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((a) => {
+          const action = new vscode.CodeAction(a.title, vscode.CodeActionKind.QuickFix);
+          if (a.edit && a.edit.changes) {
+            const wsEdit = new vscode.WorkspaceEdit();
+            for (const [targetUri, edits] of Object.entries(a.edit.changes)) {
+              wsEdit.set(
+                vscode.Uri.parse(targetUri),
+                (edits || []).map((e) =>
+                  vscode.TextEdit.replace(
+                    new vscode.Range(e.range.start.line, e.range.start.character, e.range.end.line, e.range.end.character),
+                    e.newText
+                  )
+                )
+              );
+            }
+            action.edit = wsEdit;
+          }
+          return action;
+        });
+      },
+    }),
     vscode.commands.registerCommand('flowrust.formatAndOrganize', async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor || editor.document.languageId !== 'flowrust') return;
@@ -225,8 +297,152 @@ function activate(context) {
       wsEdit.set(editor.document.uri, edits);
       await vscode.workspace.applyEdit(wsEdit);
     }),
+    registerExplorerAndCli(context, client),
     { dispose: () => client.stop() }
   );
+}
+
+function registerExplorerAndCli(context, client) {
+  const explorer = new FlowRustExplorerProvider(client);
+  const treeView = vscode.window.createTreeView('flowrust.projectExplorer', { treeDataProvider: explorer });
+
+  const devStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  devStatus.text = '$(flame) FlowRust Dev';
+  devStatus.tooltip = 'Iniciar servidor FlowRust con recarga en vivo';
+  devStatus.command = 'flowrust.runDev';
+  devStatus.show();
+
+  const scalarStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 49);
+  scalarStatus.text = '$(globe) Scalar /docs';
+  scalarStatus.tooltip = 'Abrir documentación interactiva Scalar UI';
+  scalarStatus.command = 'flowrust.openScalar';
+  scalarStatus.show();
+
+  const runCliInTerminal = (subcmd) => {
+    const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+    const cwd = folder ? folder.uri.fsPath : undefined;
+    const term = vscode.window.terminals.find((t) => t.name === 'FlowRust') || vscode.window.createTerminal({ name: 'FlowRust', cwd });
+    term.show();
+    term.sendText(subcmd);
+  };
+
+  return vscode.Disposable.from(
+    treeView,
+    devStatus,
+    scalarStatus,
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (doc.languageId === 'flowrust') explorer.refresh();
+    }),
+    vscode.commands.registerCommand('flowrust.refreshExplorer', () => explorer.refresh()),
+    vscode.commands.registerCommand('flowrust.openLocation', async (uriStr, line) => {
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(uriStr));
+      const ed = await vscode.window.showTextDocument(doc);
+      const pos = new vscode.Position(line || 0, 0);
+      ed.selection = new vscode.Selection(pos, pos);
+      ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+    }),
+    vscode.commands.registerCommand('flowrust.runDev', () => runCliInTerminal('flowrust dev src/main.fr')),
+    vscode.commands.registerCommand('flowrust.runTests', () => runCliInTerminal('flowrust test src/main.fr')),
+    vscode.commands.registerCommand('flowrust.checkProject', () => runCliInTerminal('flowrust check src/main.fr')),
+    vscode.commands.registerCommand('flowrust.openScalar', () => vscode.env.openExternal(vscode.Uri.parse('http://127.0.0.1:3000/docs'))),
+    vscode.commands.registerCommand('flowrust.newVerticalSlice', async () => {
+      const feature = await vscode.window.showInputBox({ prompt: 'Nombre del recurso / slice (ej. products, orders)' });
+      if (!feature) return;
+      const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+      if (!folder) return;
+      const slug = feature.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+      const pascal = slug.split('_').filter(Boolean).map((p) => p[0].toUpperCase() + p.slice(1)).join('');
+      const base = path.join(folder.uri.fsPath, 'src', 'features', slug);
+      fs.mkdirSync(path.join(base, 'requests'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'responses'), { recursive: true });
+
+      const reqPath = path.join(base, 'requests', `create_${slug}_request.fr`);
+      const resPath = path.join(base, 'responses', `${slug}_response.fr`);
+      const routePath = path.join(base, `create_${slug}.fr`);
+
+      fs.writeFileSync(reqPath, `struct Create${pascal}Dto {\n    @not_empty\n    name: string\n}\n\nvalidator Create${pascal}Validator for Create${pascal}Dto {\n    rule_for(name).not_empty().min_len(3)\n}\n`);
+      fs.writeFileSync(resPath, `struct ${pascal}ResponseDto {\n    id: long\n    name: string\n}\n`);
+      fs.writeFileSync(routePath, `@group("/api/v1/${slug}")\nmod create_${slug}_route {\n    @post("/")\n    async fn create_${slug}(state: AppState, dto: Validated[Create${pascal}Dto]): ApiCreated[${pascal}ResponseDto] {\n        return created(${pascal}ResponseDto { id: 1, name: dto.name })\n    }\n}\n`);
+
+      const doc = await vscode.workspace.openTextDocument(routePath);
+      await vscode.window.showTextDocument(doc);
+      explorer.refresh();
+      vscode.window.showInformationMessage(`Vertical Slice '${slug}' creado. Recuerda importarlo en src/main.fr.`);
+    })
+  );
+}
+
+class FlowRustExplorerProvider {
+  constructor(client) {
+    this.client = client;
+    this._onDidChangeTreeData = new vscode.EventEmitter();
+    this.onDidChangeTreeData = this._onDidChangeTreeData.event;
+  }
+
+  refresh() {
+    this._onDidChangeTreeData.fire();
+  }
+
+  getTreeItem(el) {
+    return el;
+  }
+
+  async getChildren(element) {
+    const active = vscode.window.activeTextEditor?.document;
+    const targetDoc = active && active.languageId === 'flowrust'
+      ? active
+      : vscode.workspace.textDocuments.find((d) => d.languageId === 'flowrust');
+    const uri = targetDoc ? targetDoc.uri.toString() : '';
+
+    if (!element) {
+      return [
+        this._cat('Endpoints', 'endpoints', vscode.TreeItemCollapsibleState.Expanded),
+        this._cat('Entidades', 'entities', vscode.TreeItemCollapsibleState.Collapsed),
+        this._cat('Validators', 'validators', vscode.TreeItemCollapsibleState.Collapsed),
+        this._cat('Tests', 'tests', vscode.TreeItemCollapsibleState.Collapsed),
+      ];
+    }
+
+    const overview = (await this.client.request('flowrust/projectOverview', { uri })) || {};
+    if (element.contextValue === 'endpoints') {
+      const groups = new Map();
+      for (const ep of overview.endpoints || []) {
+        if (!groups.has(ep.group)) groups.set(ep.group, []);
+        groups.get(ep.group).push(ep);
+      }
+      return Array.from(groups.entries()).map(([group, eps]) => {
+        const item = new vscode.TreeItem(`${group} (${eps.length})`, vscode.TreeItemCollapsibleState.Expanded);
+        item.contextValue = 'endpointGroup';
+        item._children = eps.map((ep) => this._leaf(`${ep.method} ${ep.path}`, ep.name, ep.uri, ep.line, 'symbol-method'));
+        return item;
+      });
+    }
+    if (element.contextValue === 'endpointGroup') return element._children || [];
+    if (element.contextValue === 'entities') {
+      return (overview.entities || []).map((e) => this._leaf(e.name, `tabla: ${e.table}`, e.uri, e.line, 'symbol-class'));
+    }
+    if (element.contextValue === 'validators') {
+      return (overview.validators || []).map((v) => this._leaf(v.name, `for ${v.target}`, v.uri, v.line, 'shield'));
+    }
+    if (element.contextValue === 'tests') {
+      return (overview.tests || []).map((t) => this._leaf(t.name, 'test', t.uri, t.line, 'beaker'));
+    }
+    return [];
+  }
+
+  _cat(label, ctx, state) {
+    const item = new vscode.TreeItem(label, state);
+    item.contextValue = ctx;
+    return item;
+  }
+
+  _leaf(label, desc, uri, line, iconName) {
+    const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
+    item.description = desc;
+    item.iconPath = new vscode.ThemeIcon(iconName);
+    item.command = { command: 'flowrust.openLocation', title: 'Ir al código', arguments: [uri, line] };
+    return item;
+  }
 }
 
 function deactivate() {}
