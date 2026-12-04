@@ -17,6 +17,7 @@
       </a>
       <button id="nav-toggle" class="icon-btn mobile-only" type="button" aria-label="Abrir menú" aria-expanded="false">☰</button>
       <nav id="nav-links" class="nav-links">
+        <a href="#install">Instalación</a>
         <a href="#comparator">Ejemplos</a>
         <a href="#architecture">Pilares</a>
         <a href="#mapping">Tipos .fr</a>
@@ -37,9 +38,52 @@
         y usa cualquier crate de <code>crates.io</code> sin punto y coma ni ceremonia.
       </p>
       <div class="cta-row">
-        <a href="docs.html" class="btn btn-primary">Explorar Documentación (25 Specs)</a>
+        <a href="https://marketplace.visualstudio.com/items?itemName=FlowRust.flowrust" target="_blank" rel="noopener" class="btn btn-primary">Instalar Extensión VS Code</a>
+        <a href="docs.html" class="btn">Explorar Documentación (25 Specs)</a>
         <a href="#comparator" class="btn">Comparador .fr → Rust</a>
         <a href="llms.txt" class="btn">llms.txt (para IA)</a>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <h2 class="section-title">Primeros Pasos: Instala la Extensión y Crea tu Proyecto</h2>
+      <p class="section-sub">
+        Antes de empezar, instala la extensión oficial de FlowRust desde la tienda de Visual Studio Code y el CLI con Cargo.
+      </p>
+      <div class="cards">
+        <div class="card">
+          <div class="card-badge">Paso 1 · VS Code</div>
+          <h3>Instala la Extensión Oficial</h3>
+          <p>
+            Busca <strong>FlowRust (.fr) Framework IDE</strong> (<code>FlowRust.flowrust</code>) en la tienda de VS Code o instálala con:
+            <code>code --install-extension FlowRust.flowrust</code>.
+            <a href="https://marketplace.visualstudio.com/items?itemName=FlowRust.flowrust" target="_blank" rel="noopener">Abrir en Marketplace →</a>
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-badge">Paso 2 · Cargo</div>
+          <h3>Instala CLI y LSP</h3>
+          <p>
+            Instala el compilador/CLI y el servidor de lenguaje globalmente desde <code>crates.io</code>:
+            <code>cargo install flowrust-cli flowrust-lsp</code>
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-badge">Paso 3A · En Blanco</div>
+          <h3>Proyecto Básico (<code>basic</code>)</h3>
+          <p>
+            Crea un proyecto limpio poniéndole el nombre que quieras (ej. <code>mi_app</code>):
+            <code>flowrust new mi_app</code>
+          </p>
+        </div>
+        <div class="card">
+          <div class="card-badge">Paso 3B · Arquitectura</div>
+          <h3>Plantilla Vertical Slice</h3>
+          <p>
+            Crea una API completa con SQLite, <code>.env</code>, JWT, FluentValidation y Scalar <code>/docs</code>:
+            <code>flowrust new mi_api --template vertical-slice</code> y luego <code>cd mi_api</code> → <code>flowrust dev src/main.fr</code>
+          </p>
+        </div>
       </div>
     </section>
 
