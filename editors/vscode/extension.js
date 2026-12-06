@@ -288,6 +288,54 @@ function activate(context) {
         });
       },
     }),
+    vscode.languages.registerSignatureHelpProvider(
+      'flowrust',
+      {
+        async provideSignatureHelp(doc, pos) {
+          const res = await client.request('textDocument/signatureHelp', {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          });
+          if (!res || !Array.isArray(res.signatures) || !res.signatures.length) return null;
+          const sh = new vscode.SignatureHelp();
+          sh.activeSignature = res.activeSignature || 0;
+          sh.activeParameter = res.activeParameter || 0;
+          sh.signatures = res.signatures.map((s) => {
+            const info = new vscode.SignatureInformation(s.label);
+            info.parameters = (s.parameters || []).map((p) => new vscode.ParameterInformation(p.label));
+            return info;
+          });
+          return sh;
+        },
+      },
+      '(',
+      ','
+    ),
+    vscode.languages.registerInlayHintsProvider('flowrust', {
+      async provideInlayHints(doc) {
+        const res = await client.request('textDocument/inlayHint', {
+          textDocument: { uri: doc.uri.toString() },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((h) => {
+          const hint = new vscode.InlayHint(
+            new vscode.Position(h.position.line, h.position.character),
+            h.label,
+            vscode.InlayHintKind.Type
+          );
+          hint.paddingLeft = Boolean(h.paddingLeft);
+          hint.paddingRight = h.paddingRight !== false;
+          return hint;
+        });
+      },
+    }),
+    vscode.commands.registerCommand('flowrust.restartLsp', async () => {
+      client.stop();
+      client.binPath = resolveLspBinary(context);
+      await client.start();
+      vscode.workspace.textDocuments.forEach(syncDoc);
+      vscode.window.showInformationMessage('FlowRust LSP server reiniciado.');
+    }),
     vscode.commands.registerCommand('flowrust.formatAndOrganize', async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor || editor.document.languageId !== 'flowrust') return;

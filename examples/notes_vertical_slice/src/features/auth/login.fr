@@ -19,7 +19,7 @@ mod auth_login_route {
             return Err(ApiError.unauthorized("Invalid credentials"))
         }
 
-        let token = issue_token(ref state.jwt, user.id.to_string(), ["member".to_string()])?
+        let token = issue_token(ref state.jwt, user.id.to_string(), ["member"])?
         return ok(AuthResponseDto {
             access_token: token,
             token_type: "Bearer",

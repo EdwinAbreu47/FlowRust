@@ -44,6 +44,8 @@ pub fn generate_executable_rust_with_config(
         let mut entity_mods: Vec<String> = Vec::new();
         let mut command_handlers: Vec<(String, bool)> = Vec::new();
         let mut query_handlers: Vec<(String, bool)> = Vec::new();
+        let mut cron_tasks: Vec<(String, String, bool)> = Vec::new();
+        let mut seeder_tasks: Vec<(String, bool, bool)> = Vec::new();
 
         // Detectar si los handlers tienen campo `db`
         let mut struct_has_db: BTreeMap<String, bool> = BTreeMap::new();
@@ -59,7 +61,33 @@ pub fn generate_executable_rust_with_config(
                 Item::Entity(e) => {
                     entity_mods.push(to_snake_case(&e.name));
                 }
+                Item::Function(f) => {
+                    if let Some(expr) = find_string_attr(&f.sig.attrs, "cron") {
+                        cron_tasks.push((f.sig.name.clone(), expr, !f.sig.params.is_empty()));
+                    }
+                    if has_attr(&f.sig.attrs, "seeder") || f.sig.name == "seed" {
+                        seeder_tasks.push((f.sig.name.clone(), !f.sig.params.is_empty(), f.sig.is_async));
+                    }
+                }
                 Item::Mod(m) => {
+                    for sub in &m.items {
+                        if let Item::Function(f) = &sub.node {
+                            if let Some(expr) = find_string_attr(&f.sig.attrs, "cron") {
+                                cron_tasks.push((
+                                    format!("{}::{}", m.name, f.sig.name),
+                                    expr,
+                                    !f.sig.params.is_empty(),
+                                ));
+                            }
+                            if has_attr(&f.sig.attrs, "seeder") {
+                                seeder_tasks.push((
+                                    format!("{}::{}", m.name, f.sig.name),
+                                    !f.sig.params.is_empty(),
+                                    f.sig.is_async,
+                                ));
+                            }
+                        }
+                    }
                     if let Some(prefix) = find_string_attr(&m.attrs, "group") {
                         for sub in &m.items {
                             if let Item::Function(f) = &sub.node {
@@ -171,6 +199,30 @@ pub fn generate_executable_rust_with_config(
             state_fields.push_str(", realtime");
         }
         body.push_str(&format!("    let state = AppState {{ {state_fields} }};\n"));
+        body.push_str("    if std::env::args().any(|a| a == \"--seed\") {\n");
+        if seeder_tasks.is_empty() {
+            body.push_str("        println!(\"No se encontraron funciones @seeder en el proyecto.\");\n");
+        } else {
+            for (fn_path, takes_state, is_async) in &seeder_tasks {
+                let arg = if *takes_state { "state.clone()" } else { "" };
+                let await_suffix = if *is_async { ".await" } else { "" };
+                body.push_str(&format!("        let _ = {fn_path}({arg}){await_suffix};\n"));
+                body.push_str(&format!("        println!(\"Seeder ejecutado: {fn_path}\");\n"));
+            }
+        }
+        body.push_str("        return Ok(());\n");
+        body.push_str("    }\n");
+        for (fn_path, cron_expr, takes_state) in &cron_tasks {
+            if *takes_state {
+                body.push_str(&format!(
+                    "    {{\n        let cron_state = state.clone();\n        flowrust_runtime::cron::spawn_cron_task({fn_path:?}, {cron_expr:?}, move || {{\n            let st = cron_state.clone();\n            async move {{ let _ = {fn_path}(st).await; }}\n        }});\n    }}\n"
+                ));
+            } else {
+                body.push_str(&format!(
+                    "    flowrust_runtime::cron::spawn_cron_task({fn_path:?}, {cron_expr:?}, || async move {{ let _ = {fn_path}().await; }});\n"
+                ));
+            }
+        }
         body.push_str("    let limiter = RateLimiter::new(cfg.rate_limit_max, cfg.rate_limit_window_secs);\n");
         let openapi_json = crate::openapi::generate_openapi_json(program, "FlowRust API", "0.1.0");
         body.push_str(&format!(
@@ -216,17 +268,25 @@ struct Codegen {
     declarative_validators: BTreeMap<String, Vec<String>>,
     manual_validators: std::collections::HashSet<String>,
     struct_string_fields: BTreeMap<String, std::collections::HashSet<String>>,
+    struct_string_list_fields: BTreeMap<String, std::collections::HashSet<String>>,
+    fn_string_list_params: BTreeMap<String, Vec<bool>>,
+    entity_relation_methods: std::collections::HashSet<String>,
     current_fn_returns_str: bool,
 }
 
 impl Codegen {
     fn new() -> Self {
+        let mut fn_string_list_params = BTreeMap::new();
+        fn_string_list_params.insert("issue_token".to_string(), vec![false, false, true]);
         Self {
             out: String::new(),
             indent: 0,
             declarative_validators: BTreeMap::new(),
             manual_validators: std::collections::HashSet::new(),
             struct_string_fields: BTreeMap::new(),
+            struct_string_list_fields: BTreeMap::new(),
+            fn_string_list_params,
+            entity_relation_methods: std::collections::HashSet::new(),
             current_fn_returns_str: false,
         }
     }
@@ -259,6 +319,25 @@ impl Codegen {
                         .collect::<std::collections::HashSet<_>>();
                     if !str_fields.is_empty() {
                         self.struct_string_fields.insert(s.name.clone(), str_fields);
+                    }
+                    let str_list_fields = s
+                        .fields
+                        .iter()
+                        .filter(|f| self.emit_type(&f.node.ty.node) == "Vec<String>")
+                        .map(|f| f.node.name.clone())
+                        .collect::<std::collections::HashSet<_>>();
+                    if !str_list_fields.is_empty() {
+                        self.struct_string_list_fields.insert(s.name.clone(), str_list_fields);
+                    }
+                }
+                Item::Function(f) => {
+                    self.record_fn_string_list_params(f);
+                }
+                Item::Mod(m) => {
+                    for sub in &m.items {
+                        if let Item::Function(f) = &sub.node {
+                            self.record_fn_string_list_params(f);
+                        }
                     }
                 }
                 Item::Impl(imp) if imp.trait_ref.is_none() => {
@@ -471,7 +550,11 @@ impl Codegen {
             if let Some(target_entity) = find_named_string_attr(&field.node.attrs, "has_many", "entity")
                 .or_else(|| find_string_attr(&field.node.attrs, "has_many"))
             {
+                self.entity_relation_methods
+                    .insert(format!("find_with_{}", field.node.name));
+                self.entity_relation_methods.insert(field.node.name.clone());
                 relations.push(EntityRel::HasMany {
+                    field_name: field.node.name.clone(),
                     variant: to_pascal_case(&field.node.name),
                     target_mod: to_snake_case(&target_entity),
                 });
@@ -497,7 +580,11 @@ impl Codegen {
                             entity.name, field.node.name
                         ),
                     })?;
+                self.entity_relation_methods
+                    .insert(format!("find_with_{}", field.node.name));
+                self.entity_relation_methods.insert(field.node.name.clone());
                 relations.push(EntityRel::BelongsTo {
+                    field_name: field.node.name.clone(),
                     variant: to_pascal_case(&field.node.name),
                     target_mod: to_snake_case(&target_entity),
                     from_col: to_pascal_case(&from_col),
@@ -554,6 +641,7 @@ impl Codegen {
                     EntityRel::HasMany {
                         variant,
                         target_mod,
+                        ..
                     } => {
                         self.line(&format!("#[sea_orm(has_many = \"super::{target_mod}::Entity\")]"));
                         self.line(&format!("{variant},"));
@@ -563,6 +651,7 @@ impl Codegen {
                         target_mod,
                         from_col,
                         to_col,
+                        ..
                     } => {
                         self.line("#[sea_orm(");
                         self.indent += 1;
@@ -583,7 +672,7 @@ impl Codegen {
         let mut emitted_targets = std::collections::HashSet::new();
         for rel in &relations {
             let (variant, target_mod) = match rel {
-                EntityRel::HasMany { variant, target_mod } => (variant, target_mod),
+                EntityRel::HasMany { variant, target_mod, .. } => (variant, target_mod),
                 EntityRel::BelongsTo { variant, target_mod, .. } => (variant, target_mod),
             };
             if emitted_targets.insert(target_mod.clone()) {
@@ -616,8 +705,82 @@ impl Codegen {
         ));
         self.indent -= 1;
         self.line("}");
+        for rel in &relations {
+            match rel {
+                EntityRel::BelongsTo { field_name, target_mod, .. } => {
+                    self.out.push('\n');
+                    self.line(&format!(
+                        "pub async fn find_with_{field_name}(db: &sea_orm::DatabaseConnection, id: i64) -> Result<(Model, Option<super::{target_mod}::Model>), flowrust_runtime::error::ApiError> {{"
+                    ));
+                    self.indent += 1;
+                    self.line("Self::find_by_id(id)");
+                    self.line(&format!("    .find_also_related(super::{target_mod}::Entity)"));
+                    self.line("    .one(db)");
+                    self.line("    .await?");
+                    self.line(&format!(
+                        "    .ok_or_else(|| flowrust_runtime::error::ApiError::not_found(\"{} not found\"))",
+                        entity.name
+                    ));
+                    self.indent -= 1;
+                    self.line("}");
+                }
+                EntityRel::HasMany { field_name, target_mod, .. } => {
+                    self.out.push('\n');
+                    self.line(&format!(
+                        "pub async fn find_with_{field_name}(db: &sea_orm::DatabaseConnection, id: i64) -> Result<(Model, Vec<super::{target_mod}::Model>), flowrust_runtime::error::ApiError> {{"
+                    ));
+                    self.indent += 1;
+                    self.line("Self::find_by_id(id)");
+                    self.line(&format!("    .find_with_related(super::{target_mod}::Entity)"));
+                    self.line("    .all(db)");
+                    self.line("    .await?");
+                    self.line("    .into_iter()");
+                    self.line("    .next()");
+                    self.line(&format!(
+                        "    .ok_or_else(|| flowrust_runtime::error::ApiError::not_found(\"{} not found\"))",
+                        entity.name
+                    ));
+                    self.indent -= 1;
+                    self.line("}");
+                }
+            }
+        }
         self.indent -= 1;
         self.line("}");
+
+        if !relations.is_empty() {
+            self.out.push('\n');
+            self.line("impl Model {");
+            self.indent += 1;
+            for rel in &relations {
+                match rel {
+                    EntityRel::BelongsTo { field_name, target_mod, .. } => {
+                        self.line(&format!(
+                            "pub async fn {field_name}(&self, db: &sea_orm::DatabaseConnection) -> Result<Option<super::{target_mod}::Model>, flowrust_runtime::error::ApiError> {{"
+                        ));
+                        self.indent += 1;
+                        self.line(&format!(
+                            "self.find_related(super::{target_mod}::Entity).one(db).await.map_err(Into::into)"
+                        ));
+                        self.indent -= 1;
+                        self.line("}");
+                    }
+                    EntityRel::HasMany { field_name, target_mod, .. } => {
+                        self.line(&format!(
+                            "pub async fn {field_name}(&self, db: &sea_orm::DatabaseConnection) -> Result<Vec<super::{target_mod}::Model>, flowrust_runtime::error::ApiError> {{"
+                        ));
+                        self.indent += 1;
+                        self.line(&format!(
+                            "self.find_related(super::{target_mod}::Entity).all(db).await.map_err(Into::into)"
+                        ));
+                        self.indent -= 1;
+                        self.line("}");
+                    }
+                }
+            }
+            self.indent -= 1;
+            self.line("}");
+        }
         self.indent -= 1;
         self.line("}");
 
@@ -1143,9 +1306,18 @@ impl Codegen {
             }
             Expr::Call { callee, args } => {
                 let c = self.emit_expr(&callee.node)?;
+                let param_flags = self.fn_string_list_params.get(&c).cloned();
                 let mut emitted_args = args
                     .iter()
-                    .map(|arg| self.emit_expr(&arg.node))
+                    .enumerate()
+                    .map(|(idx, arg)| {
+                        if param_flags.as_ref().and_then(|f| f.get(idx)).copied() == Some(true)
+                            && let Expr::List(elems) = &arg.node
+                        {
+                            return self.emit_string_list_expr(elems);
+                        }
+                        self.emit_expr(&arg.node)
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 if c == "paginate_select" && emitted_args.len() >= 2 && is_arc_db_expr(&emitted_args[1]) {
                     emitted_args[1] = format!("{}.as_ref()", emitted_args[1]);
@@ -1167,7 +1339,9 @@ impl Codegen {
                     .iter()
                     .map(|arg| self.emit_expr(&arg.node))
                     .collect::<Result<Vec<_>, _>>()?;
-                if is_seaorm_db_method(method)
+                if (is_seaorm_db_method(method)
+                    || method.starts_with("find_with_")
+                    || self.entity_relation_methods.contains(method))
                     && !emitted_args.is_empty()
                     && is_arc_db_expr(&emitted_args[0])
                 {
@@ -1192,9 +1366,16 @@ impl Codegen {
                 let struct_name = path.last().map(String::as_str).unwrap_or("");
                 let is_active_model = struct_name.ends_with("ActiveModel");
                 let str_fields = self.struct_string_fields.get(struct_name).cloned();
+                let str_list_fields = self.struct_string_list_fields.get(struct_name).cloned();
                 let mut parts = Vec::new();
                 for f in fields {
-                    let mut v = self.emit_expr(&f.value.node)?;
+                    let mut v = if let Expr::List(elems) = &f.value.node
+                        && str_list_fields.as_ref().is_some_and(|sf| sf.contains(&f.name))
+                    {
+                        self.emit_string_list_expr(elems)?
+                    } else {
+                        self.emit_expr(&f.value.node)?
+                    };
                     if matches!(f.value.node, Expr::Str(_))
                         && str_fields.as_ref().is_some_and(|sf| sf.contains(&f.name))
                     {
@@ -1242,6 +1423,37 @@ impl Codegen {
                 format!("|{p}| {b}")
             }
         })
+    }
+
+    fn record_fn_string_list_params(&mut self, f: &FnDecl) {
+        let flags: Vec<bool> = f
+            .sig
+            .params
+            .iter()
+            .map(|p| match &p.node {
+                Param::Typed { ty, .. } => self.emit_type(&ty.node) == "Vec<String>",
+                Param::SelfParam { .. } => false,
+            })
+            .collect();
+        if flags.iter().any(|b| *b) {
+            self.fn_string_list_params.insert(f.sig.name.clone(), flags);
+        }
+    }
+
+    fn emit_string_list_expr(&self, elems: &[Spanned<Expr>]) -> Result<String, CompileError> {
+        let inner = elems
+            .iter()
+            .map(|e| {
+                let s = self.emit_expr(&e.node)?;
+                if matches!(e.node, Expr::Str(_)) {
+                    Ok(format!("{s}.to_string()"))
+                } else {
+                    Ok(s)
+                }
+            })
+            .collect::<Result<Vec<_>, CompileError>>()?
+            .join(", ");
+        Ok(format!("vec![{inner}]"))
     }
 }
 
@@ -1296,10 +1508,12 @@ fn emit_fstring(tpl: &str) -> Result<String, CompileError> {
 
 enum EntityRel {
     HasMany {
+        field_name: String,
         variant: String,
         target_mod: String,
     },
     BelongsTo {
+        field_name: String,
         variant: String,
         target_mod: String,
         from_col: String,
@@ -1974,6 +2188,74 @@ mod items_routes {
         assert!(steps[0].1.contains("flags INTEGER NOT NULL"));
         assert!(steps[0].1.contains("created_at TIMESTAMP NOT NULL"));
         assert!(steps[0].1.contains("external_id TEXT NOT NULL"));
+    }
+
+    #[test]
+    fn coerces_string_lists_and_emits_orm_relation_helpers() {
+        let src = r#"entity User {
+    @primary_key
+    id: long
+    @has_many(entity = "Task")
+    tasks: List[Task]
+}
+
+entity Task {
+    @primary_key
+    id: long
+    owner_id: long
+    @belongs_to(entity = "User", from = "owner_id", to = "id")
+    owner: User
+}
+
+struct RoleDto {
+    roles: List[string]
+}
+
+fn assign_roles(roles: List[string]): long {
+    return 1
+}
+
+async fn demo(state: AppState): void {
+    let tok = issue_token(ref state.jwt, "1", ["member", "editor"])?
+    let _r = assign_roles(["admin"])
+    let _dto = RoleDto { roles: ["viewer"] }
+    let pair = Task.find_with_owner(state.db, 1).await?
+    let _tasks = User.find_with_tasks(state.db, 1).await?
+    let task = Task.get_or_404(state.db, 1).await?
+    let _owner2 = task.owner(state.db).await?
+}
+"#;
+        let rust = compile_to_rust(src).unwrap();
+        assert!(rust.contains("vec![\"member\".to_string(), \"editor\".to_string()]"));
+        assert!(rust.contains("assign_roles(vec![\"admin\".to_string()])"));
+        assert!(rust.contains("roles: vec![\"viewer\".to_string()]"));
+        assert!(rust.contains("pub async fn find_with_owner("));
+        assert!(rust.contains("pub async fn find_with_tasks("));
+        assert!(rust.contains("pub async fn owner(&self, db: &sea_orm::DatabaseConnection)"));
+        assert!(rust.contains("pub async fn tasks(&self, db: &sea_orm::DatabaseConnection)"));
+        assert!(rust.contains("Task::find_with_owner(state.db.as_ref(), 1).await?"));
+        assert!(rust.contains("task.owner(state.db.as_ref()).await?"));
+    }
+
+    #[test]
+    fn spawns_native_cron_tasks_on_startup() {
+        let src = r#"@cron("*/5 * * * *")
+async fn cleanup_expired(state: AppState): void {
+    let _db = state.db
+}
+
+@group("/api/v1/health")
+mod health_routes {
+    @get("/")
+    async fn ping(): ApiResult[string] {
+        return ok("pong")
+    }
+}
+"#;
+        let program = crate::parse_source(src).unwrap();
+        let rust = super::generate_executable_rust(&program).unwrap();
+        assert!(rust.contains("flowrust_runtime::cron::spawn_cron_task(\"cleanup_expired\", \"*/5 * * * *\""));
+        assert!(rust.contains("cleanup_expired(st).await"));
     }
 }
 

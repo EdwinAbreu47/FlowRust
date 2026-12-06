@@ -62,6 +62,11 @@ enum Commands {
         #[command(subcommand)]
         action: MigrateAction,
     },
+    /// Operaciones de base de datos (seeders)
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
+    },
     /// Genera el bundle de documentación oficial desde specs/*.md hacia docs/
     Docs {
         #[arg(long, default_value = "specs")]
@@ -117,6 +122,21 @@ enum MigrateAction {
         path: PathBuf,
         #[arg(long)]
         database_url: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DbAction {
+    /// Ejecuta seeders (@seeder o fn seed) para poblar datos iniciales
+    Seed {
+        #[arg(default_value = "src/main.fr")]
+        path: PathBuf,
+        #[arg(long)]
+        database_url: Option<String>,
+        #[arg(long)]
+        offline: bool,
+        #[arg(long)]
+        runtime_path: Option<PathBuf>,
     },
 }
 
@@ -199,6 +219,16 @@ fn main() {
                 run_migrate(&path, database_url.as_deref(), false);
             }
         },
+        Commands::Db { action } => match action {
+            DbAction::Seed {
+                path,
+                database_url,
+                offline,
+                runtime_path,
+            } => {
+                run_db_seed(&path, database_url.as_deref(), offline, runtime_path.as_deref());
+            }
+        },
         Commands::Docs { specs_dir, out_dir } => cmd_docs(&specs_dir, &out_dir),
         Commands::Fmt { path, check } => cmd_fmt(&path, check),
         Commands::Test {
@@ -207,6 +237,27 @@ fn main() {
             runtime_path,
         } => cmd_test(&path, offline, runtime_path.as_deref()),
         Commands::Dockerize { dir } => cmd_dockerize(&dir),
+    }
+}
+
+fn run_db_seed(
+    path: &Path,
+    explicit_url: Option<&str>,
+    offline: bool,
+    explicit_runtime: Option<&Path>,
+) {
+    let gen_dir = cmd_build(path, offline, explicit_runtime);
+    let mut cmd = build_cargo_run_command(&gen_dir, offline);
+    cmd.arg("--").arg("--seed");
+    if let Some(url) = explicit_url {
+        cmd.env("DATABASE_URL", url);
+    }
+    let status = cmd.status().unwrap_or_else(|e| {
+        eprintln!("Error ejecutando seeders: {e}");
+        process::exit(1);
+    });
+    if !status.success() {
+        process::exit(status.code().unwrap_or(1));
     }
 }
 

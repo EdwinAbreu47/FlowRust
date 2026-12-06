@@ -11,7 +11,7 @@ mod auth_register_route {
             password_hash: hashed,
         }
         let saved = model.insert(state.db).await?
-        let token = issue_token(ref state.jwt, saved.id.to_string(), ["member".to_string()])?
+        let token = issue_token(ref state.jwt, saved.id.to_string(), ["member"])?
         return created(AuthResponseDto {
             access_token: token,
             token_type: "Bearer",

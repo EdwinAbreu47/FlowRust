@@ -53,12 +53,12 @@ impl JwtConfig {
 pub fn issue_token(
     config: &JwtConfig,
     subject: impl Into<String>,
-    roles: Vec<String>,
+    roles: impl IntoIterator<Item = impl Into<String>>,
 ) -> Result<String, ApiError> {
     let now = Utc::now().timestamp();
     let claims = Claims {
         sub: subject.into(),
-        roles,
+        roles: roles.into_iter().map(Into::into).collect(),
         iat: now,
         exp: now + config.ttl_seconds,
     };

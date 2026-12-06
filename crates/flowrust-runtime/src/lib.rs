@@ -1,4 +1,5 @@
 pub mod config;
+pub mod cron;
 pub mod db;
 pub mod error;
 pub mod fluent_validation;
@@ -16,6 +17,7 @@ pub mod ws;
 
 pub mod prelude {
     pub use crate::config::AppConfig;
+    pub use crate::cron::spawn_cron_task;
     pub use crate::db::{MigrationStep, Migrator, run_in_tx};
     pub use crate::error::{ApiCreated, ApiError, ApiResult, ValidationFailure, created, no_content, ok};
     pub use crate::fluent_validation::{FluentField, FluentValidator, RuleBuilder, ValidationResult};

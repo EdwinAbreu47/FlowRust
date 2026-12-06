@@ -2,7 +2,7 @@
   "name": "flowrust",
   "displayName": "FlowRust (.fr) Framework IDE",
   "description": "IDE completo para FlowRust (.fr): Sidebar Explorer, Outline, References (Shift+F12), Go-to-Definition (F12), Rename (F2), Quick Fixes (Ctrl+.), Snippets, Autocompletado contextual y CLI integrado.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "publisher": "FlowRust",
   "license": "MIT",
   "repository": {
@@ -110,6 +110,10 @@
       {
         "command": "flowrust.newVerticalSlice",
         "title": "FlowRust: Crear Nuevo Vertical Slice"
+      },
+      {
+        "command": "flowrust.restartLsp",
+        "title": "FlowRust: Restart LSP Server"
       }
     ],
     "menus": {

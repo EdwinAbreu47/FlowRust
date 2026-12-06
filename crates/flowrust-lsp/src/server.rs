@@ -266,6 +266,8 @@ pub fn compute_completions(text: &str) -> Vec<Value> {
         ("@patch(\"/{id}\")", "Endpoint HTTP PATCH"),
         ("@delete(\"/{id}\")", "Endpoint HTTP DELETE"),
         ("@require_role(\"member\")", "Guard de autorización por rol (403)"),
+        ("@cron(\"*/5 * * * *\")", "Tarea programada periódica en el arranque"),
+        ("@seeder", "Función de población de datos (flowrust db seed)"),
     ] {
         items.push(json!({ "label": attr, "kind": 15, "detail": detail }));
     }
@@ -654,6 +656,18 @@ pub fn compute_completions_at(
                     })
                 })
                 .collect();
+        }
+
+        // 4. Autocompletado inteligente tras `<Ident>.` (Entity ORM methods o Struct/DTO fields)
+        if let Some(dot_ident) = extract_dot_ident(trimmed) {
+            if let Some(entity_methods) = entity_orm_completions(state, uri, text, &dot_ident) {
+                return entity_methods;
+            }
+            if let Some(var_type) = resolve_var_type_at(text, line, &dot_ident)
+                && let Some(field_items) = struct_field_completions(state, uri, text, &var_type)
+            {
+                return field_items;
+            }
         }
     }
 
@@ -1225,6 +1239,592 @@ fn derive_resource_tag(prefix: &str, mod_name: &str) -> String {
     }
 }
 
+fn extract_dot_ident(trimmed: &str) -> Option<String> {
+    let without_dot = trimmed.strip_suffix('.')?;
+    let ident: String = without_dot
+        .chars()
+        .rev()
+        .take_while(|c| is_ident_char(*c))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if ident.is_empty() { None } else { Some(ident) }
+}
+
+fn collect_workspace_programs(state: &LspState, uri: &str, text: &str) -> Vec<flowrust_compiler::ast::Program> {
+    let mut programs = Vec::new();
+    if let Ok(p) = parse_source(text) {
+        programs.push(p);
+    }
+    if let Some(project) = load_workspace_project(state, uri) {
+        programs.push(project.program);
+    }
+    programs
+}
+
+fn entity_orm_completions(
+    state: &LspState,
+    uri: &str,
+    text: &str,
+    entity_name: &str,
+) -> Option<Vec<Value>> {
+    let default_orm_items = |extra: Vec<Value>| {
+        let mut out = vec![
+            json!({ "label": "find", "kind": 2, "detail": format!("{entity_name}::find() — SeaORM Select") }),
+            json!({ "label": "get_or_404", "kind": 2, "detail": format!("{entity_name}.get_or_404(db, id) -> Result[{entity_name}, ApiError]") }),
+            json!({ "label": "delete_by_id", "kind": 2, "detail": format!("{entity_name}::delete_by_id(id)") }),
+            json!({ "label": "find_by_id", "kind": 2, "detail": format!("{entity_name}::find_by_id(id)") }),
+            json!({ "label": "insert", "kind": 2, "detail": format!("Insertar {entity_name}ActiveModel") }),
+            json!({ "label": "update", "kind": 2, "detail": format!("Actualizar {entity_name}ActiveModel") }),
+        ];
+        out.extend(extra);
+        out
+    };
+
+    let programs = collect_workspace_programs(state, uri, text);
+    for prog in programs {
+        for item in prog.items {
+            if let Item::Entity(e) = item.node
+                && e.name == entity_name
+            {
+                let mut extra = Vec::new();
+                for f in &e.fields {
+                    for attr in &f.node.attrs {
+                        if attr.node.name == "belongs_to" || attr.node.name == "has_many" {
+                            let helper = format!("find_with_{}", f.node.name);
+                            extra.push(json!({
+                                "label": helper,
+                                "kind": 2,
+                                "detail": format!("{entity_name}.{helper}(db, id) — Relación {}", attr.node.name)
+                            }));
+                        }
+                    }
+                }
+                return Some(default_orm_items(extra));
+            }
+        }
+    }
+
+    // Fallback cuando el buffer actual tiene errores de sintaxis (ej. línea incompleta con `.`)
+    let has_entity_decl = text.lines().any(|raw| {
+        let l = raw.trim();
+        l.starts_with(&format!("entity {entity_name} "))
+            || l.starts_with(&format!("entity {entity_name}{{"))
+    });
+    if has_entity_decl {
+        return Some(default_orm_items(Vec::new()));
+    }
+    None
+}
+
+fn unwrap_wrapper_type(ty: &str) -> String {
+    let t = ty.trim();
+    for prefix in ["Validated[", "ValidatedJson[", "Option[", "Arc[", "ref ", "mut "] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            let inner = rest.strip_suffix(']').unwrap_or(rest).trim();
+            return unwrap_wrapper_type(inner);
+        }
+    }
+    if let Some((head, _)) = t.split_once('<') {
+        return head.trim().to_string();
+    }
+    t.split(|c: char| !is_ident_char(c))
+        .next()
+        .unwrap_or(t)
+        .to_string()
+}
+
+fn resolve_var_type_at(text: &str, cursor_line: usize, var_name: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let max_idx = cursor_line.min(lines.len().saturating_sub(1));
+
+    // Buscar hacia atrás parámetros de función y `let var = ...`
+    for idx in (0..=max_idx).rev() {
+        let l = lines[idx].trim();
+        // Parámetro: `dto: Validated[RegisterDto]` o `dto: RegisterDto`
+        let pattern = format!("{var_name}:");
+        if let Some(pos) = l.find(&pattern) {
+            let before_ok = pos == 0 || !is_ident_char(l.as_bytes()[pos - 1] as char);
+            if before_ok {
+                let after = l[pos + pattern.len()..].trim();
+                let raw_ty = after
+                    .split([',', ')', '=', '{'])
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !raw_ty.is_empty() {
+                    return Some(unwrap_wrapper_type(raw_ty));
+                }
+            }
+        }
+
+        // Declaración `let [mut] var = ...`
+        let let_pat = format!("let {var_name} ");
+        let let_mut_pat = format!("let mut {var_name} ");
+        let let_eq = format!("let {var_name}=");
+        if l.starts_with(&let_pat) || l.starts_with(&let_mut_pat) || l.starts_with(&let_eq) {
+            if let Some((_, rhs)) = l.split_once('=')
+                && let Some(inferred) = infer_expr_type(rhs.trim(), None, Some(text))
+            {
+                return Some(unwrap_wrapper_type(&inferred));
+            }
+        }
+    }
+    None
+}
+
+fn format_type_expr(ty: &flowrust_compiler::ast::TypeExpr) -> String {
+    use flowrust_compiler::ast::TypeExpr;
+    match ty {
+        TypeExpr::Unit => "void".to_string(),
+        TypeExpr::Tuple(items) => {
+            let parts: Vec<String> = items.iter().map(|t| format_type_expr(&t.node)).collect();
+            format!("({})", parts.join(", "))
+        }
+        TypeExpr::Named { path, generics } => {
+            let base = path.join("::");
+            if generics.is_empty() {
+                base
+            } else {
+                let args: Vec<String> = generics.iter().map(|g| format_type_expr(&g.node)).collect();
+                format!("{base}[{}]", args.join(", "))
+            }
+        }
+    }
+}
+
+fn struct_field_completions(
+    state: &LspState,
+    uri: &str,
+    text: &str,
+    type_name: &str,
+) -> Option<Vec<Value>> {
+    if type_name == "AppState" {
+        return Some(
+            [
+                ("db", "DatabaseConnection"),
+                ("jwt", "JwtConfig"),
+                ("mailer", "Mailer"),
+                ("jobs", "DatabaseJobStore"),
+                ("realtime", "RealtimeHub"),
+            ]
+            .into_iter()
+            .map(|(n, ty)| json!({ "label": n, "kind": 5, "detail": format!("{n}: {ty} (AppState)") }))
+            .collect(),
+        );
+    }
+    if type_name == "AuthUser" {
+        return Some(
+            [
+                ("user_id", "str (JWT subject)", 5),
+                ("email", "Option[str]", 5),
+                ("roles", "list[str]", 5),
+                ("has_role", "fn(&self, role: str) -> bool", 2),
+                ("is_admin", "fn(&self) -> bool", 2),
+            ]
+            .into_iter()
+            .map(|(n, ty, kind)| json!({ "label": n, "kind": kind, "detail": format!("{ty} (AuthUser)") }))
+            .collect(),
+        );
+    }
+
+    let programs = collect_workspace_programs(state, uri, text);
+    for prog in programs {
+        for item in prog.items {
+            match item.node {
+                Item::Struct(s) if s.name == type_name => {
+                    return Some(
+                        s.fields
+                            .into_iter()
+                            .map(|f| {
+                                let ty = format_type_expr(&f.node.ty.node);
+                                json!({
+                                    "label": f.node.name,
+                                    "kind": 5,
+                                    "detail": format!("{}: {ty} ({type_name})", f.node.name)
+                                })
+                            })
+                            .collect(),
+                    );
+                }
+                Item::Entity(e) if e.name == type_name => {
+                    let mut out: Vec<Value> = e
+                        .fields
+                        .iter()
+                        .map(|f| {
+                            let ty = format_type_expr(&f.node.ty.node);
+                            json!({
+                                "label": f.node.name,
+                                "kind": 5,
+                                "detail": format!("{}: {ty} ({type_name})", f.node.name)
+                            })
+                        })
+                        .collect();
+                    for f in &e.fields {
+                        for attr in &f.node.attrs {
+                            if attr.node.name == "has_many" || attr.node.name == "belongs_to" {
+                                out.push(json!({
+                                    "label": f.node.name,
+                                    "kind": 2,
+                                    "detail": format!("async fn {}(db) — Relación {}", f.node.name, attr.node.name)
+                                }));
+                            }
+                        }
+                    }
+                    return Some(out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    scan_fields_fallback(text, type_name).map(|fields| {
+        fields
+            .into_iter()
+            .map(|f| json!({ "label": f, "kind": 5, "detail": format!("Campo de {type_name}") }))
+            .collect()
+    })
+}
+
+/// Calcula `textDocument/signatureHelp` para la llamada activa bajo el cursor.
+pub fn compute_signature_help(
+    state: &LspState,
+    uri: &str,
+    text: &str,
+    line: usize,
+    character: usize,
+) -> Option<Value> {
+    let line_str = text.lines().nth(line)?;
+    let prefix: String = line_str.chars().take(character).collect();
+    let chars: Vec<char> = prefix.chars().collect();
+
+    let mut depth = 0i32;
+    let mut active_param = 0usize;
+    let mut open_paren_idx = None;
+    let mut in_str = false;
+
+    for idx in (0..chars.len()).rev() {
+        let c = chars[idx];
+        if c == '"' && (idx == 0 || chars[idx - 1] != '\\') {
+            in_str = !in_str;
+            continue;
+        }
+        if in_str {
+            continue;
+        }
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                if depth == 0 {
+                    open_paren_idx = Some(idx);
+                    break;
+                }
+                depth -= 1;
+            }
+            ',' if depth == 0 => active_param += 1,
+            _ => {}
+        }
+    }
+
+    let paren_idx = open_paren_idx?;
+    let before_paren: String = chars[..paren_idx].iter().collect();
+    let trimmed = before_paren.trim_end();
+    let fn_name: String = trimmed
+        .chars()
+        .rev()
+        .take_while(|c| is_ident_char(*c) || *c == '.')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if fn_name.is_empty() {
+        return None;
+    }
+
+    let sig = lookup_signature(state, uri, text, &fn_name)?;
+    let params_json: Vec<Value> = sig
+        .params
+        .iter()
+        .map(|p| json!({ "label": p }))
+        .collect();
+
+    Some(json!({
+        "signatures": [{
+            "label": sig.label,
+            "parameters": params_json
+        }],
+        "activeSignature": 0,
+        "activeParameter": active_param.min(sig.params.len().saturating_sub(1))
+    }))
+}
+
+struct SigInfo {
+    label: String,
+    params: Vec<String>,
+}
+
+fn lookup_signature(state: &LspState, uri: &str, text: &str, fn_name: &str) -> Option<SigInfo> {
+    let bare = fn_name.rsplit('.').next().unwrap_or(fn_name);
+    if let Some((label, params)) = builtin_signature(bare) {
+        return Some(SigInfo {
+            label: label.to_string(),
+            params: params.into_iter().map(str::to_string).collect(),
+        });
+    }
+
+    let programs = collect_workspace_programs(state, uri, text);
+    for prog in programs {
+        if let Some(sig) = find_fn_sig_in_items(&prog.items, bare) {
+            return Some(sig);
+        }
+    }
+    scan_fn_sig_fallback(text, bare)
+}
+
+fn scan_fn_sig_fallback(text: &str, target: &str) -> Option<SigInfo> {
+    for raw in text.lines() {
+        let l = raw.trim();
+        let after_fn = l
+            .strip_prefix("async fn ")
+            .or_else(|| l.strip_prefix("fn "));
+        let Some(rest) = after_fn else {
+            continue;
+        };
+        let Some((name, after_name)) = rest.split_once('(') else {
+            continue;
+        };
+        if name.trim() != target {
+            continue;
+        }
+        let Some((params_str, after_paren)) = after_name.split_once(')') else {
+            continue;
+        };
+        let params: Vec<String> = params_str
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect();
+        let ret_part = after_paren.trim().trim_end_matches('{').trim();
+        let ret = if let Some(r) = ret_part.strip_prefix("->") {
+            format!(" -> {}", r.trim())
+        } else if let Some(r) = ret_part.strip_prefix(':') {
+            format!(" -> {}", r.trim())
+        } else {
+            String::new()
+        };
+        let async_kw = if l.starts_with("async ") { "async " } else { "" };
+        let label = format!("{async_kw}fn {target}({}){ret}", params.join(", "));
+        return Some(SigInfo { label, params });
+    }
+    None
+}
+
+fn sig_info_from_fn(f: &flowrust_compiler::ast::FnDecl) -> SigInfo {
+    use flowrust_compiler::ast::{Param, ParamPattern};
+    let mut params = Vec::new();
+    for p in &f.sig.params {
+        match &p.node {
+            Param::SelfParam { by_ref, mutable } => {
+                let s = match (*by_ref, *mutable) {
+                    (true, true) => "&mut self",
+                    (true, false) => "&self",
+                    _ => "self",
+                };
+                params.push(s.to_string());
+            }
+            Param::Typed { pattern, ty } => {
+                let pname = match pattern {
+                    ParamPattern::Ident { name, .. } => name.clone(),
+                    _ => "_".to_string(),
+                };
+                params.push(format!("{pname}: {}", format_type_expr(&ty.node)));
+            }
+        }
+    }
+    let ret = f
+        .sig
+        .return_type
+        .as_ref()
+        .map(|r| format!(" -> {}", format_type_expr(&r.node)))
+        .unwrap_or_default();
+    let async_kw = if f.sig.is_async { "async " } else { "" };
+    let label = format!("{async_kw}fn {}({}){ret}", f.sig.name, params.join(", "));
+    SigInfo { label, params }
+}
+
+fn find_fn_sig_in_items(items: &[flowrust_compiler::span::Spanned<Item>], target: &str) -> Option<SigInfo> {
+    for item in items {
+        match &item.node {
+            Item::Function(f) if f.sig.name == target => {
+                return Some(sig_info_from_fn(f));
+            }
+            Item::Mod(m) => {
+                if let Some(found) = find_fn_sig_in_items(&m.items, target) {
+                    return Some(found);
+                }
+            }
+            Item::Impl(imp) => {
+                for m in &imp.items {
+                    if let flowrust_compiler::ast::ImplItem::Function(f) = &m.node
+                        && f.sig.name == target
+                    {
+                        return Some(sig_info_from_fn(f));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn builtin_signature(name: &str) -> Option<(&'static str, Vec<&'static str>)> {
+    match name {
+        "issue_token" => Some((
+            "fn issue_token(jwt: &JwtConfig, sub: str, roles: list[str]) -> Result[str, ApiError]",
+            vec!["jwt: &JwtConfig", "sub: str", "roles: list[str]"],
+        )),
+        "hash_password" => Some((
+            "fn hash_password(password: &str) -> Result[str, ApiError]",
+            vec!["password: &str"],
+        )),
+        "verify_password" => Some((
+            "fn verify_password(password: &str, hash: &str) -> Result[bool, ApiError]",
+            vec!["password: &str", "hash: &str"],
+        )),
+        "ok" => Some(("fn ok(data: T) -> ApiResult[T]", vec!["data: T"])),
+        "created" => Some(("fn created(data: T) -> ApiCreated[T]", vec!["data: T"])),
+        "not_found" => Some(("fn not_found(msg: &str) -> ApiError", vec!["msg: &str"])),
+        "bad_request" => Some(("fn bad_request(msg: &str) -> ApiError", vec!["msg: &str"])),
+        "unauthorized" => Some(("fn unauthorized(msg: &str) -> ApiError", vec!["msg: &str"])),
+        "forbidden" => Some(("fn forbidden(msg: &str) -> ApiError", vec!["msg: &str"])),
+        "get_or_404" => Some((
+            "async fn get_or_404(db: &DatabaseConnection, id: int) -> Result[Entity, ApiError]",
+            vec!["db: &DatabaseConnection", "id: int"],
+        )),
+        "send_email" => Some((
+            "async fn send_email(mailer: &Mailer, to: str, subject: str, body: str) -> Result[void, ApiError]",
+            vec!["mailer: &Mailer", "to: str", "subject: str", "body: str"],
+        )),
+        _ => None,
+    }
+}
+
+/// Calcula `textDocument/inlayHint` para variables `let x = ...` sin anotación explícita.
+pub fn compute_inlay_hints(state: &LspState, uri: &str, text: &str) -> Vec<Value> {
+    let programs = collect_workspace_programs(state, uri, text);
+    let mut hints = Vec::new();
+
+    for (line_idx, raw) in text.lines().enumerate() {
+        let trimmed = raw.trim_start();
+        let rest = if let Some(r) = trimmed.strip_prefix("let mut ") {
+            r
+        } else if let Some(r) = trimmed.strip_prefix("let ") {
+            r
+        } else {
+            continue;
+        };
+
+        let Some((lhs, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        // Si ya tiene anotación explícita `: Tipo`, no emitimos inlay hint
+        if lhs.contains(':') {
+            continue;
+        }
+        let var_name = lhs.trim();
+        if var_name.is_empty() || !var_name.chars().all(is_ident_char) {
+            continue;
+        }
+
+        let Some(ty) = infer_expr_type(rhs.trim(), Some(&programs), Some(text)) else {
+            continue;
+        };
+
+        let Some(var_offset) = raw.find(var_name) else {
+            continue;
+        };
+        let char_pos = raw[..var_offset + var_name.len()].chars().count();
+
+        hints.push(json!({
+            "position": { "line": line_idx, "character": char_pos },
+            "label": format!(": {ty}"),
+            "kind": 1,
+            "paddingLeft": false,
+            "paddingRight": true
+        }));
+    }
+
+    hints
+}
+
+fn infer_expr_type(
+    rhs: &str,
+    programs: Option<&[flowrust_compiler::ast::Program]>,
+    raw_text: Option<&str>,
+) -> Option<String> {
+    let expr = rhs.trim().trim_end_matches(';').trim();
+    if expr.starts_with('"') {
+        return Some("string".to_string());
+    }
+    if expr == "true" || expr == "false" {
+        return Some("bool".to_string());
+    }
+    if expr.chars().all(|c| c.is_ascii_digit() || c == '_') && !expr.is_empty() {
+        return Some("long".to_string());
+    }
+    if expr.contains('.') && expr.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '_') {
+        return Some("double".to_string());
+    }
+    if expr.starts_with('[') {
+        if expr.contains('"') {
+            return Some("List[string]".to_string());
+        }
+        return Some("List".to_string());
+    }
+    if let Some((head, _)) = expr.split_once('{') {
+        let candidate = head.trim();
+        if !candidate.is_empty() && candidate.chars().all(is_ident_char) {
+            return Some(candidate.to_string());
+        }
+    }
+    if let Some((entity, rest)) = expr.split_once(".get_or_404(")
+        && !rest.is_empty()
+    {
+        return Some(entity.trim().to_string());
+    }
+    if let Some((entity, _)) = expr.split_once(".find(") {
+        return Some(format!("Select[{}]", entity.trim()));
+    }
+    if expr.starts_with("hash_password(") || expr.starts_with("issue_token(") {
+        return Some("string".to_string());
+    }
+    if expr.starts_with("verify_password(") {
+        return Some("bool".to_string());
+    }
+    if let Some((callee, _)) = expr.split_once('(') {
+        let bare = callee.trim().rsplit('.').next().unwrap_or(callee.trim());
+        if let Some(progs) = programs {
+            for prog in progs {
+                if let Some(sig) = find_fn_sig_in_items(&prog.items, bare)
+                    && let Some((_, ret)) = sig.label.split_once(" -> ")
+                {
+                    return Some(ret.trim().to_string());
+                }
+            }
+        }
+        if let Some(txt) = raw_text
+            && let Some(sig) = scan_fn_sig_fallback(txt, bare)
+            && let Some((_, ret)) = sig.label.split_once(" -> ")
+        {
+            return Some(ret.trim().to_string());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1345,5 +1945,59 @@ mod create_note_route {
         assert_eq!(overview["endpoints"][0]["group"], "Notes");
         assert_eq!(overview["entities"][0]["name"], "Note");
         assert_eq!(overview["validators"][0]["name"], "CreateNoteValidator");
+    }
+
+    #[test]
+    fn lsp_supports_dot_completion_signature_help_and_inlay_hints() {
+        let src = r#"@table("notes")
+entity Note {
+    @primary_key
+    id: long
+    title: string
+}
+
+struct CreateNoteDto {
+    title: string
+    archived: bool
+}
+
+fn helper_fn(count: long, label: string) -> bool {
+    return true
+}
+
+async fn handler(dto: Validated[CreateNoteDto]) {
+    let x = dto.
+    let q = Note.
+    let a = issue_token(state.jwt, "1", 
+    let count = 42
+    let title = "hola"
+    let ok_flag = helper_fn(count, title)
+}
+"#;
+        let state = LspState::default();
+        let uri = "file:///demo/dot.fr";
+
+        // dto. -> solo campos de CreateNoteDto
+        let dto_comps = compute_completions_at(&state, uri, src, 17, 16);
+        assert!(dto_comps.iter().any(|c| c["label"] == "title"));
+        assert!(dto_comps.iter().any(|c| c["label"] == "archived"));
+        assert!(!dto_comps.iter().any(|c| c["label"] == "async fn"));
+
+        // Note. -> métodos ORM de Note
+        let note_comps = compute_completions_at(&state, uri, src, 18, 17);
+        assert!(note_comps.iter().any(|c| c["label"] == "find"));
+        assert!(note_comps.iter().any(|c| c["label"] == "get_or_404"));
+        assert!(note_comps.iter().any(|c| c["label"] == "delete_by_id"));
+
+        // Signature help en `issue_token(state.jwt, "1", ` -> activeParameter == 2
+        let sig = compute_signature_help(&state, uri, src, 19, 40).unwrap();
+        assert_eq!(sig["activeParameter"], 2);
+        assert!(sig["signatures"][0]["label"].as_str().unwrap().contains("issue_token"));
+
+        // Inlay hints para `count`, `title`, `ok_flag`
+        let hints = compute_inlay_hints(&state, uri, src);
+        assert!(hints.iter().any(|h| h["label"] == ": long"));
+        assert!(hints.iter().any(|h| h["label"] == ": string"));
+        assert!(hints.iter().any(|h| h["label"] == ": bool"));
     }
 }
