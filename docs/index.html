@@ -176,7 +176,7 @@ flowrust dev src/main.fr</pre>
         <article class="card">
           <span class="card-badge">Persistencia</span>
           <h3>ORM SeaORM + Helpers</h3>
-          <p>Entidades con <code>@table</code>, <code>@has_many</code>, <code>@belongs_to</code>, <code>get_or_404</code>, relaciones <code>find_with_&lt;rel&gt;</code> y <code>user.notes(db)</code>, paginación <code>Page.map</code>, migraciones <code>up/down</code> y seeders (<code>flowrust db seed</code>).</p>
+          <p>Entidades con <code>@table</code>, <code>@has_many</code>, <code>@belongs_to</code>, <code>get_or_404</code>, relaciones <code>find_with_&lt;rel&gt;</code> y <code>user.notes(db)</code>, paginación <code>Page.map</code>, migraciones <code>up/down</code>, seeders (<code>flowrust db seed</code>) e introspección desde DB existente (<code>flowrust db pull</code>).</p>
         </article>
         <article class="card">
           <span class="card-badge">Validación</span>
@@ -526,6 +526,7 @@ flowrust fmt src/main.fr
 flowrust check src/main.fr
 flowrust test src/main.fr
 flowrust migrate up src/main.fr
+flowrust db pull --database-url postgres://user:pass@localhost:5432/erp_db
 flowrust db seed src/main.fr
 flowrust build src/main.fr
 flowrust dockerize .

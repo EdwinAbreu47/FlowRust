@@ -41,6 +41,7 @@
 - `test [PATH]`: Compila y ejecuta bloques `test "..." { ... }`.
 - `migrate status|sql|up|down`: Gestiona migraciones SeaORM.
 - `db seed [PATH] [--database-url ...]`: Ejecuta funciones `@seeder` para poblar datos iniciales.
+- `db pull [--database-url ...] [--out src/entities/models.fr] [--tables ...]`: Introspección de PostgreSQL, MySQL o SQLite para generar entidades `.fr` desde una base de datos existente.
 - `dockerize`: Genera `Dockerfile` multi-stage y `.dockerignore`.
 - `docs`: Sincroniza `specs/*.md` hacia `docs/specs-data.js`, `docs/llms.txt` y `docs/llms-full.txt`.
 

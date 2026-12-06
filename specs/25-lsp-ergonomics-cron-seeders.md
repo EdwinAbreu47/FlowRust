@@ -69,3 +69,10 @@ Ejecución desde la CLI:
 flowrust db seed src/main.fr
 flowrust db seed src/main.fr --database-url postgres://...
 ```
+
+### Database-First Scaffolding (`flowrust db pull`)
+Genera entidades `.fr` (`@table`, `@primary_key`, `@unique`, `@belongs_to`) conectándose a una base de datos existente (**PostgreSQL**, **MySQL** o **SQLite**):
+```bash
+flowrust db pull --database-url postgres://user:pass@localhost:5432/erp_db --out src/entities/models.fr
+flowrust db pull --tables users,invoices
+```

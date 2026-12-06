@@ -138,6 +138,15 @@ enum DbAction {
         #[arg(long)]
         runtime_path: Option<PathBuf>,
     },
+    /// Genera entidades .fr desde una base de datos existente (PostgreSQL, MySQL, SQLite)
+    Pull {
+        #[arg(long)]
+        database_url: Option<String>,
+        #[arg(long, default_value = "src/entities/models.fr")]
+        out: PathBuf,
+        #[arg(long)]
+        tables: Option<String>,
+    },
 }
 
 fn main() {
@@ -227,6 +236,13 @@ fn main() {
                 runtime_path,
             } => {
                 run_db_seed(&path, database_url.as_deref(), offline, runtime_path.as_deref());
+            }
+            DbAction::Pull {
+                database_url,
+                out,
+                tables,
+            } => {
+                run_db_pull(database_url.as_deref(), &out, tables.as_deref());
             }
         },
         Commands::Docs { specs_dir, out_dir } => cmd_docs(&specs_dir, &out_dir),
@@ -845,6 +861,7 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("- `test [PATH]`: Compila y ejecuta bloques `test \"...\" { ... }`.\n");
     out.push_str("- `migrate status|sql|up|down`: Gestiona migraciones SeaORM.\n");
     out.push_str("- `db seed [PATH] [--database-url ...]`: Ejecuta funciones `@seeder` para poblar datos iniciales.\n");
+    out.push_str("- `db pull [--database-url ...] [--out src/entities/models.fr] [--tables ...]`: Introspección de PostgreSQL, MySQL o SQLite para generar entidades `.fr` desde una base de datos existente.\n");
     out.push_str("- `dockerize`: Genera `Dockerfile` multi-stage y `.dockerignore`.\n");
     out.push_str("- `docs`: Sincroniza `specs/*.md` hacia `docs/specs-data.js`, `docs/llms.txt` y `docs/llms-full.txt`.\n\n");
 
@@ -1289,4 +1306,348 @@ fn resolve_runtime_path(explicit: Option<&Path>, start: &Path) -> Option<PathBuf
         cur = dir.parent();
     }
     None
+}
+
+fn run_db_pull(explicit_url: Option<&str>, out_path: &Path, tables_filter: Option<&str>) {
+    let db_url = explicit_url
+        .map(str::to_string)
+        .unwrap_or_else(|| flowrust_runtime::config::AppConfig::from_env_or_dev().database_url);
+    let filter_set: Option<std::collections::HashSet<String>> = tables_filter.map(|t| {
+        t.split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+
+    let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| {
+        eprintln!("Error iniciando runtime Tokio: {e}");
+        process::exit(1);
+    });
+
+    rt.block_on(async {
+        let db = sea_orm::Database::connect(&db_url)
+            .await
+            .unwrap_or_else(|e| {
+                eprintln!("Error conectando a '{db_url}': {e}");
+                process::exit(1);
+            });
+        match introspect_database_to_fr(&db, filter_set.as_ref()).await {
+            Ok((code, count)) => {
+                if let Some(parent) = out_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let formatted =
+                    flowrust_compiler::formatter::format_source(&code).unwrap_or(code);
+                if let Err(e) = fs::write(out_path, formatted) {
+                    eprintln!("Error escribiendo '{}': {e}", out_path.display());
+                    process::exit(1);
+                }
+                println!(
+                    "Introspección completada: {count} entidad(es) generadas en '{}'.",
+                    out_path.display()
+                );
+            }
+            Err(e) => {
+                eprintln!("Error inspeccionando esquema: {e}");
+                process::exit(1);
+            }
+        }
+    });
+}
+
+struct IntrospectedColumn {
+    name: String,
+    sql_type: String,
+    nullable: bool,
+    is_pk: bool,
+    is_unique: bool,
+}
+
+struct IntrospectedFk {
+    from_col: String,
+    to_table: String,
+    to_col: String,
+}
+
+async fn introspect_database_to_fr(
+    db: &sea_orm::DatabaseConnection,
+    filter: Option<&std::collections::HashSet<String>>,
+) -> Result<(String, usize), String> {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    let backend = db.get_database_backend();
+
+    let table_sql = match backend {
+        DbBackend::Sqlite => {
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        }
+        DbBackend::Postgres => {
+            "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name"
+        }
+        DbBackend::MySql => {
+            "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name"
+        }
+    };
+
+    let rows = db
+        .query_all(Statement::from_string(backend, table_sql.to_string()))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut tables = Vec::new();
+    for r in rows {
+        let name: String = r.try_get("", "name").map_err(|e| e.to_string())?;
+        if name.starts_with("_flowrust_") || name.starts_with("django_") {
+            continue;
+        }
+        if let Some(f) = filter
+            && !f.contains(&name.to_ascii_lowercase())
+        {
+            continue;
+        }
+        tables.push(name);
+    }
+
+    let mut out = String::from("# Entidades generadas automáticamente con `flowrust db pull`\n\n");
+    let mut count = 0usize;
+
+    for table in &tables {
+        let mut cols = Vec::new();
+        let mut fks = Vec::new();
+
+        match backend {
+            DbBackend::Sqlite => {
+                let pragma_cols = format!("PRAGMA table_info(\"{}\")", table.replace('"', "\"\""));
+                let col_rows = db
+                    .query_all(Statement::from_string(backend, pragma_cols))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                for cr in col_rows {
+                    let name: String = cr.try_get("", "name").map_err(|e| e.to_string())?;
+                    let sql_type: String = cr.try_get("", "type").unwrap_or_default();
+                    let notnull: i32 = cr.try_get("", "notnull").unwrap_or(0);
+                    let pk: i32 = cr.try_get("", "pk").unwrap_or(0);
+                    cols.push(IntrospectedColumn {
+                        name,
+                        sql_type,
+                        nullable: notnull == 0 && pk == 0,
+                        is_pk: pk > 0,
+                        is_unique: false,
+                    });
+                }
+                let pragma_fk = format!("PRAGMA foreign_key_list(\"{}\")", table.replace('"', "\"\""));
+                let fk_rows = db
+                    .query_all(Statement::from_string(backend, pragma_fk))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                for fr in fk_rows {
+                    let to_table: String = fr.try_get("", "table").map_err(|e| e.to_string())?;
+                    let from_col: String = fr.try_get("", "from").map_err(|e| e.to_string())?;
+                    let to_col: String = fr.try_get("", "to").map_err(|e| e.to_string())?;
+                    fks.push(IntrospectedFk {
+                        from_col,
+                        to_table,
+                        to_col,
+                    });
+                }
+            }
+            DbBackend::Postgres => {
+                let q = format!(
+                    "SELECT c.column_name, c.data_type, c.is_nullable, \
+                     EXISTS(SELECT 1 FROM information_schema.table_constraints tc \
+                            JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name \
+                            WHERE tc.table_name = c.table_name AND kcu.column_name = c.column_name AND tc.constraint_type = 'PRIMARY KEY') AS is_pk, \
+                     EXISTS(SELECT 1 FROM information_schema.table_constraints tc \
+                            JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name \
+                            WHERE tc.table_name = c.table_name AND kcu.column_name = c.column_name AND tc.constraint_type = 'UNIQUE') AS is_unique \
+                     FROM information_schema.columns c \
+                     WHERE c.table_schema = 'public' AND c.table_name = '{}' ORDER BY c.ordinal_position",
+                    table.replace('\'', "''")
+                );
+                let col_rows = db
+                    .query_all(Statement::from_string(backend, q))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                for cr in col_rows {
+                    let name: String = cr.try_get("", "column_name").map_err(|e| e.to_string())?;
+                    let sql_type: String = cr.try_get("", "data_type").unwrap_or_default();
+                    let is_nullable: String = cr.try_get("", "is_nullable").unwrap_or_default();
+                    let is_pk: bool = cr.try_get("", "is_pk").unwrap_or(false);
+                    let is_unique: bool = cr.try_get("", "is_unique").unwrap_or(false);
+                    cols.push(IntrospectedColumn {
+                        name,
+                        sql_type,
+                        nullable: is_nullable.eq_ignore_ascii_case("YES") && !is_pk,
+                        is_pk,
+                        is_unique,
+                    });
+                }
+                let fk_q = format!(
+                    "SELECT kcu.column_name AS from_col, ccu.table_name AS to_table, ccu.column_name AS to_col \
+                     FROM information_schema.table_constraints tc \
+                     JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name \
+                     JOIN information_schema.constraint_column_usage ccu ON tc.constraint_name = ccu.constraint_name \
+                     WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_name = '{}'",
+                    table.replace('\'', "''")
+                );
+                let fk_rows = db
+                    .query_all(Statement::from_string(backend, fk_q))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                for fr in fk_rows {
+                    fks.push(IntrospectedFk {
+                        from_col: fr.try_get("", "from_col").map_err(|e| e.to_string())?,
+                        to_table: fr.try_get("", "to_table").map_err(|e| e.to_string())?,
+                        to_col: fr.try_get("", "to_col").map_err(|e| e.to_string())?,
+                    });
+                }
+            }
+            DbBackend::MySql => {
+                let q = format!(
+                    "SELECT column_name, data_type, is_nullable, column_key \
+                     FROM information_schema.columns \
+                     WHERE table_schema = DATABASE() AND table_name = '{}' ORDER BY ordinal_position",
+                    table.replace('\'', "''")
+                );
+                let col_rows = db
+                    .query_all(Statement::from_string(backend, q))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                for cr in col_rows {
+                    let name: String = cr.try_get("", "column_name").map_err(|e| e.to_string())?;
+                    let sql_type: String = cr.try_get("", "data_type").unwrap_or_default();
+                    let is_nullable: String = cr.try_get("", "is_nullable").unwrap_or_default();
+                    let col_key: String = cr.try_get("", "column_key").unwrap_or_default();
+                    let is_pk = col_key == "PRI";
+                    cols.push(IntrospectedColumn {
+                        name,
+                        sql_type,
+                        nullable: is_nullable.eq_ignore_ascii_case("YES") && !is_pk,
+                        is_pk,
+                        is_unique: col_key == "UNI",
+                    });
+                }
+                let fk_q = format!(
+                    "SELECT column_name AS from_col, referenced_table_name AS to_table, referenced_column_name AS to_col \
+                     FROM information_schema.key_column_usage \
+                     WHERE table_schema = DATABASE() AND table_name = '{}' AND referenced_table_name IS NOT NULL",
+                    table.replace('\'', "''")
+                );
+                let fk_rows = db
+                    .query_all(Statement::from_string(backend, fk_q))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                for fr in fk_rows {
+                    fks.push(IntrospectedFk {
+                        from_col: fr.try_get("", "from_col").map_err(|e| e.to_string())?,
+                        to_table: fr.try_get("", "to_table").map_err(|e| e.to_string())?,
+                        to_col: fr.try_get("", "to_col").map_err(|e| e.to_string())?,
+                    });
+                }
+            }
+        }
+
+        let entity_name = table_to_entity_name(table);
+        out.push_str(&format!("@table(\"{table}\")\nentity {entity_name} {{\n"));
+        for col in &cols {
+            if col.is_pk {
+                out.push_str("    @primary_key\n");
+            }
+            if col.is_unique {
+                out.push_str("    @unique\n");
+            }
+            let base_ty = sql_type_to_flowrust(&col.sql_type);
+            let fr_ty = if col.nullable {
+                format!("Option[{base_ty}]")
+            } else {
+                base_ty.to_string()
+            };
+            out.push_str(&format!("    {}: {fr_ty}\n", col.name));
+        }
+        for fk in &fks {
+            let target_entity = table_to_entity_name(&fk.to_table);
+            let rel_field = fk
+                .from_col
+                .strip_suffix("_id")
+                .unwrap_or(&fk.to_table)
+                .to_string();
+            out.push_str(&format!(
+                "    @belongs_to(entity = \"{target_entity}\", from = \"{}\", to = \"{}\")\n",
+                fk.from_col, fk.to_col
+            ));
+            out.push_str(&format!("    {rel_field}: Option[{target_entity}]\n"));
+        }
+        out.push_str("}\n\n");
+        count += 1;
+    }
+
+    Ok((out, count))
+}
+
+fn table_to_entity_name(table: &str) -> String {
+    let singular = if table.ends_with("ies") && table.len() > 3 {
+        format!("{}y", &table[..table.len() - 3])
+    } else if table.ends_with('s') && !table.ends_with("ss") && table.len() > 1 {
+        table[..table.len() - 1].to_string()
+    } else {
+        table.to_string()
+    };
+    singular
+        .split('_')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut ch = p.chars();
+            match ch.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + ch.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+fn sql_type_to_flowrust(sql_ty: &str) -> &'static str {
+    let u = sql_ty.to_ascii_uppercase();
+    if u.contains("BOOL") {
+        "bool"
+    } else if u.contains("INT") {
+        "long"
+    } else if u.contains("REAL") || u.contains("FLOAT") || u.contains("DOUBLE") || u.contains("NUMERIC") || u.contains("DECIMAL") {
+        "double"
+    } else if u.contains("UUID") {
+        "Guid"
+    } else if u.contains("TIMESTAMP") || u.contains("DATETIME") {
+        "DateTime"
+    } else {
+        "string"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sea_orm::ConnectionTrait;
+
+    #[test]
+    fn db_pull_introspects_sqlite_tables_and_relations() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+            db.execute_unprepared(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+                 CREATE TABLE invoices (id INTEGER PRIMARY KEY, total REAL NOT NULL, user_id INTEGER NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id));",
+            )
+            .await
+            .unwrap();
+
+            let (fr_code, count) = introspect_database_to_fr(&db, None).await.unwrap();
+            assert_eq!(count, 2);
+            assert!(fr_code.contains("@table(\"users\")"));
+            assert!(fr_code.contains("entity User {"));
+            assert!(fr_code.contains("@table(\"invoices\")"));
+            assert!(fr_code.contains("entity Invoice {"));
+            assert!(fr_code.contains("@belongs_to(entity = \"User\", from = \"user_id\", to = \"id\")"));
+            assert!(flowrust_compiler::parse_source(&fr_code).is_ok());
+        });
+    }
 }
