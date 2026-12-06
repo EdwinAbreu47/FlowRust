@@ -164,17 +164,17 @@ flowrust dev src/main.fr</pre>
 
     <section id="architecture" class="section">
       <h2 class="section-title">Pilares del Framework</h2>
-      <p class="section-sub">25 fases completadas para construir APIs en producción sobre el ecosistema Rust.</p>
+      <p class="section-sub">26 fases completadas para construir APIs en producción sobre el ecosistema Rust.</p>
       <div class="cards">
         <article class="card">
           <span class="card-badge">Sintaxis &amp; Tipos</span>
           <h3>Ergonomía Moderna</h3>
-          <p>Retornos con <code>:</code> o <code>-&gt;</code>, tipos estándar (<code>string</code>, <code>long</code>, <code>double</code>, <code>List[T]</code>, <code>DateTime</code>, <code>Guid</code>), coerción automática de literales y <code>*ActiveModel</code> sin ruido.</p>
+          <p>Retornos con <code>:</code> o <code>-&gt;</code>, tipos estándar (<code>string</code>, <code>long</code>, <code>double</code>, <code>List[T]</code>, <code>DateTime</code>, <code>Guid</code>), coerción automática de literales y listas (<code>["member"]</code>) y <code>*ActiveModel</code> sin ruido.</p>
         </article>
         <article class="card">
           <span class="card-badge">Persistencia</span>
           <h3>ORM SeaORM + Helpers</h3>
-          <p>Entidades con <code>@table</code>, <code>@has_many</code>, <code>@belongs_to</code>, <code>get_or_404</code> generado, paginación <code>Page.map</code>, transacciones <code>run_in_tx</code> y migraciones <code>up/down</code>.</p>
+          <p>Entidades con <code>@table</code>, <code>@has_many</code>, <code>@belongs_to</code>, <code>get_or_404</code>, relaciones <code>find_with_&lt;rel&gt;</code> y <code>user.notes(db)</code>, paginación <code>Page.map</code>, migraciones <code>up/down</code> y seeders (<code>flowrust db seed</code>).</p>
         </article>
         <article class="card">
           <span class="card-badge">Validación</span>
@@ -188,13 +188,13 @@ flowrust dev src/main.fr</pre>
         </article>
         <article class="card">
           <span class="card-badge">Compilador &amp; IDE</span>
-          <h3>LSP Multi-archivo &amp; Typecheck</h3>
-          <p>Typechecker profundo (<code>let</code>, <code>return</code>, campos, aridad, <code>match</code>), Source Maps <code>rustc → .fr</code>, <code>flowrust-lsp</code> con <code>F12</code> / <code>F2</code> y extensión VS Code (<code>.vsix</code>).</p>
+          <h3>LSP Inteligente &amp; Typecheck</h3>
+          <p>Typechecker profundo, Source Maps <code>rustc → .fr</code>, <code>flowrust-lsp</code> con dot-completion (<code>dto.</code> / <code>Note.</code>), <em>Signature Help</em>, <em>Inlay Hints</em>, <code>F12</code> / <code>F2</code> y comando <code>Restart LSP Server</code> en VS Code.</p>
         </article>
         <article class="card">
-          <span class="card-badge">Cloud &amp; Crates</span>
+          <span class="card-badge">Cloud, Cron &amp; Crates</span>
           <h3>Ecosistema Sin Límites</h3>
-          <p>Usa cualquier crate de <code>crates.io</code> vía <code>[dependencies]</code> + <code>use</code>, <code>DatabaseJobStore</code> persistente, <code>RedisRealtimeBackend</code> bidireccional, <code>dockerize</code> y CI/CD.</p>
+          <p>Usa cualquier crate de <code>crates.io</code> vía <code>[dependencies]</code> + <code>use</code>, scheduler nativo <code>@cron("*/5 * * * *")</code>, <code>DatabaseJobStore</code>, <code>RedisRealtimeBackend</code>, <code>dockerize</code> y CI/CD.</p>
         </article>
       </div>
     </section>
@@ -256,6 +256,11 @@ flowrust dev src/main.fr</pre>
               <td><code>use reqwest.Client</code> + <code>[dependencies]</code></td>
               <td><code>use reqwest::Client;</code> en <code>Cargo.toml</code></td>
               <td>Interoperabilidad con cualquier crate de <code>crates.io</code></td>
+            </tr>
+            <tr>
+              <td><code>@cron("*/5 * * * *")</code> / <code>Note.find_with_owner(...)</code></td>
+              <td><code>spawn_cron_task(...)</code> / SeaORM <code>find_also_related</code></td>
+              <td>Tareas programadas nativas y carga ergonómica de relaciones</td>
             </tr>
           </tbody>
         </table>
@@ -392,6 +397,7 @@ flowrust fmt src/main.fr
 flowrust check src/main.fr
 flowrust test src/main.fr
 flowrust migrate up src/main.fr
+flowrust db seed src/main.fr
 flowrust build src/main.fr
 flowrust dockerize .
 flowrust docs</pre>
@@ -401,7 +407,7 @@ flowrust docs</pre>
     <section id="llms" class="section">
       <h2 class="section-title">Para Modelos de IA (<code>llms.txt</code>)</h2>
       <p class="section-sub">
-        Archivos en texto plano optimizados para LLMs con la arquitectura interna de cada crate del framework, 19 bloques de ejemplo y las 25 especificaciones oficiales.
+        Archivos en texto plano optimizados para LLMs con la arquitectura interna de cada crate del framework, 20 bloques de ejemplo y las 26 especificaciones oficiales.
       </p>
       <div class="cta-row">
         <a href="llms.txt" class="btn btn-primary">Abrir llms.txt</a>

@@ -16,7 +16,7 @@
 - `loader.rs`: Resuelve recursivamente `import "ruta.fr"` relativos con detección de ciclos, `LoadedProject` y `load_project_with_overrides` (buffers en memoria).
 - `typecheck.rs`: Validación semántica previa a `rustc` (tipos duplicados, relaciones `@has_many`/`@belongs_to`, colisiones de rutas HTTP, `@require_role` sin `AuthUser`, `validator`, y chequeo profundo de `let`, `return`, campos, aridad, `if`/`not` y `match` exhaustivo).
 - `formatter.rs`: `format_source` y `organize_and_format_source` (ordena y deduplica `import`s y formatea bloques a 4 espacios).
-- `codegen.rs`: Transpila AST a Rust idiomático (`SeaORM`, `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`), con `CodegenConfig` (inyección de `jobs`/`realtime`), coerción automática de literales `str`, auto-`.as_ref()` en `self.db`/`state.db` y `*ActiveModel` ergonómico.
+- `codegen.rs`: Transpila AST a Rust idiomático (`SeaORM`, `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`), con `CodegenConfig` (inyección de `jobs`/`realtime`), coerción automática de literales `str` y listas `["member"]`, auto-`.as_ref()` en `self.db`/`state.db`, helpers ORM (`get_or_404`, `find_with_<rel>`, `<rel>(db)`), tareas `@cron` y `@seeder` (`--seed`).
 - `openapi.rs`: Genera especificación `OpenAPI 3.1` desde el AST (`paths`, `components.schemas`, `bearerAuth`).
 - `source_map.rs`: Mapea líneas Rust generadas a líneas originales `.fr` para traducir errores de `rustc --message-format=json`.
 
@@ -30,7 +30,7 @@
 - `middleware.rs`: `RateLimiter`, `rate_limit_middleware` (`429`), `build_cors_layer`.
 - `db.rs` & `pagination.rs`: `run_in_tx` (transacciones con rollback automático), `Migrator` (`_flowrust_migrations`), `PageQuery`, `Page<T>`, `paginate_select`.
 - `observability.rs` & `openapi.rs`: `request_logging_middleware`, `health_router` (`/health/live`, `/health/ready`) y `openapi_router` (`/openapi.json`, `/docs` con Scalar UI, `/swagger` con Swagger UI).
-- `jobs.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `DatabaseJobStore` (`_flowrust_jobs` con reintentos), `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`, `RealtimeBackend` y `RedisRealtimeBackend` (`--features redis-pubsub` + `start_listener()`).
+- `jobs.rs`, `cron.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `DatabaseJobStore` (`_flowrust_jobs` con reintentos), `spawn_cron_task` / `cron_matches` (`@cron`), `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`, `RealtimeBackend` y `RedisRealtimeBackend` (`--features redis-pubsub` + `start_listener()`).
 
 ### 3. `crates/flowrust-cli` (CLI `flowrust`)
 - `new <nombre> [--template basic|vertical-slice]`: Crea proyecto base o Vertical Slice (`shared/`, `requests/`, `responses/`, FluentValidation, `.env`, JWT, Scalar).
@@ -40,12 +40,13 @@
 - `fmt [PATH] [--check]`: Formatea y reorganiza `import`s.
 - `test [PATH]`: Compila y ejecuta bloques `test "..." { ... }`.
 - `migrate status|sql|up|down`: Gestiona migraciones SeaORM.
+- `db seed [PATH] [--database-url ...]`: Ejecuta funciones `@seeder` para poblar datos iniciales.
 - `dockerize`: Genera `Dockerfile` multi-stage y `.dockerignore`.
 - `docs`: Sincroniza `specs/*.md` hacia `docs/specs-data.js`, `docs/llms.txt` y `docs/llms-full.txt`.
 
 ### 4. `crates/flowrust-lsp` y `editors/vscode/`
-- Servidor LSP sobre `stdio` (JSON-RPC 2.0) con soporte multi-archivo (`flowrust.toml` + `import`s), diagnósticos en vivo, autocompletado, hover, formateo (`textDocument/formatting`), *Go-to-Definition* (`F12`) y *Rename* (`F2`).
-- Extensión VS Code sin dependencias `npm` en runtime (`.vscodeignore` para `.vsix`), icono `.fr`, gramática TextMate y proveedores LSP completos.
+- Servidor LSP sobre `stdio` (JSON-RPC 2.0) con soporte multi-archivo (`flowrust.toml` + `import`s), diagnósticos en vivo, autocompletado contextual (`dto.` / `Note.`), *Signature Help* (`(` / `,`), *Inlay Hints* (`let x = ...`), hover, formateo (`textDocument/formatting`), *Go-to-Definition* (`F12`) y *Rename* (`F2`).
+- Extensión VS Code (`v0.3.2`) sin dependencias `npm` en runtime (`.vscodeignore` para `.vsix`), comando `FlowRust: Restart LSP Server`, icono `.fr`, gramática TextMate y proveedores LSP completos.
 
 ## Especificaciones Oficiales (`specs/*.md`)
 - **FlowRust — Roadmap de Implementación por Fases** (`specs/00-roadmap.md`)
@@ -73,6 +74,7 @@
 - **22 — Empaquetado `.vsix` y Releases Binarios (`v1.0`)** (`specs/22-packaging-and-distribution.md`)
 - **23 — Interoperabilidad con Crates Externos (`[dependencies]` + `use`)** (`specs/23-external-crates-interop.md`)
 - **24 — Sintaxis Moderna, Tipos Estándar y Ergonomía de Endpoints (`v1.0`)** (`specs/24-modern-syntax-sugar.md`)
+- **25 — LSP Inteligente, Coerción de Listas, Relaciones ORM, `@cron` y Seeders (`v0.1.2` / VS Code `v0.3.2`)** (`specs/25-lsp-ergonomics-cron-seeders.md`)
 
 ## Ejemplos Completos de Cada Tipo de Código en FlowRust
 
@@ -483,6 +485,29 @@ mod modern_notes {
 }
 ```
 
+### 20. Coerción de Listas (`["member"]`), Relaciones ORM (`find_with_*`), `@cron` y `@seeder`
+```flowrust
+@cron("*/5 * * * *")
+async fn cleanup_expired(state: AppState): void {
+    # Tarea periódica en segundo plano integrada en el arranque
+}
+
+@seeder
+async fn seed_admin(state: AppState): void {
+    # Ejecutar con: flowrust db seed src/main.fr
+    let hashed = hash_password("secret123")?
+    let _user = UserActiveModel { email: "admin@flowrust.dev", password_hash: hashed }.insert(state.db).await?
+}
+
+async fn relaciones_y_jwt(state: AppState, id: long): Result[string, ApiError] {
+    let pair = Note.find_with_owner(state.db, id).await?
+    let note = Note.get_or_404(state.db, id).await?
+    let _owner = note.owner(state.db).await?
+    let token = issue_token(ref state.jwt, id.to_string(), ["member"])?
+    return Ok(token)
+}
+```
+
 ================================================================================
 DOCUMENTACIÓN COMPLETA (SPECS)
 ================================================================================
@@ -643,6 +668,13 @@ Este documento centraliza el progreso técnico de **FlowRust**. Cada fase se mar
 - [x] Tipos estándar (`string`, `double`, `decimal`, `number`, `long`, `byte`, `void`, `List[T]`, `Array[T]`, `Dictionary[K, V]`, `Dict[K, V]`, `Map[K, V]`, `DateTime`, `Guid`/`Uuid`) en `codegen.rs` (incluyendo SQL ORM), `typecheck.rs`, `openapi.rs` y `flowrust-lsp`.
 - [x] `ApiResult[T]`, `ApiCreated[T]`, `ok()`, `created()`, `no_content()` y `Page.map(...)` en `flowrust-runtime`.
 - [x] Especificación `specs/24-modern-syntax-sugar.md`.
+
+## Fase 26 — LSP Inteligente, Coerción de Listas, Relaciones ORM, `@cron` y Seeders (`v0.1.2` / VS Code `v0.3.2`)
+- [x] `flowrust-lsp` + VS Code `v0.3.2`: dot-completion (`dto.` / `Note.`), `textDocument/signatureHelp`, `textDocument/inlayHint` y comando `FlowRust: Restart LSP Server`.
+- [x] Coerción automática de listas de strings (`["member"]`) en `codegen.rs` e `issue_token`.
+- [x] Helpers ORM generados (`find_with_<rel>` y `model.<rel>(db)`) para `@belongs_to` y `@has_many`.
+- [x] Scheduler nativo `@cron("*/5 * * * *")` en `flowrust-runtime::cron` y `codegen.rs`, más seeders `@seeder` con `flowrust db seed`.
+- [x] Especificación `specs/25-lsp-ergonomics-cron-seeders.md`.
 
 --- SPEC: 01-syntax-and-types.md (01 — Sintaxis, Bloques y Sistema de Tipos) ---
 
@@ -1753,4 +1785,78 @@ Para ofrecer una experiencia de escritura directa y moderna conservando 100% de 
        return ok(to_note_response(note))
    }
    ```
+
+--- SPEC: 25-lsp-ergonomics-cron-seeders.md (25 — LSP Inteligente, Coerción de Listas, Relaciones ORM, `@cron` y Seeders (`v0.1.2` / VS Code `v0.3.2`)) ---
+
+# 25 — LSP Inteligente, Coerción de Listas, Relaciones ORM, `@cron` y Seeders (`v0.1.2` / VS Code `v0.3.2`)
+
+## 1. Mejoras en `flowrust-lsp` y Extensión VS Code (`v0.3.2`)
+- **Autocompletado inteligente tras `.` (`dto.` / `Note.`)**:
+  - Al escribir `<var>.` (donde `<var>` es un parámetro `Validated[Dto]`, `Dto`, `AppState`, `AuthUser` o una variable local `let`), `flowrust-lsp` sugiere únicamente los campos o métodos de ese tipo.
+  - Al escribir `<Entity>.` (por ejemplo `Note.`), sugiere sus métodos ORM (`find`, `get_or_404`, `delete_by_id`, `find_by_id`, `insert`, `update` y `find_with_<rel>`).
+- **Signature Help (`textDocument/signatureHelp`)**:
+  - Activado con `(` y `,`, muestra la firma completa y resalta el parámetro activo para funciones del proyecto, métodos `impl` y helpers integrados (`issue_token`, `hash_password`, `verify_password`, `ok`, `created`, `get_or_404`, etc.).
+- **Inlay Hints (`textDocument/inlayHint`)**:
+  - Muestra el tipo inferido `: <Tipo>` junto a declaraciones `let x = ...` sin anotación explícita.
+- **Comando `FlowRust: Restart LSP Server` (`flowrust.restartLsp`)**:
+  - Reinicia el proceso `flowrust-lsp` desde la paleta de comandos de VS Code sin recargar toda la ventana.
+
+---
+
+## 2. Ergonomía del Lenguaje y Framework (`v0.1.2`)
+
+### Coerción de listas de strings (`["member"]`)
+- Al pasar literales de lista como `["member", "editor"]` a `issue_token(...)`, funciones tipadas con `List[string]` (`Vec<String>`) o campos de `struct` con `List[string]`, el compilador emite `vec!["member".to_string(), "editor".to_string()]` automáticamente.
+- `flowrust_runtime::security::issue_token` acepta `impl IntoIterator<Item = impl Into<String>>`.
+
+### Helpers de relaciones ORM (`find_with_<rel>` / `<rel>(db)`)
+Para entidades con `@belongs_to` o `@has_many`:
+```flowrust
+entity User {
+    @primary_key
+    id: long
+    @has_many(entity = "Note")
+    notes: List[Note]
+}
+
+entity Note {
+    @primary_key
+    id: long
+    owner_id: long
+    @belongs_to(entity = "User", from = "owner_id", to = "id")
+    owner: User
+}
+```
+Se generan automáticamente:
+- `Note.find_with_owner(state.db, id).await?` → `(NoteModel, Option[UserModel])`
+- `User.find_with_notes(state.db, id).await?` → `(UserModel, List[NoteModel])`
+- `note.owner(state.db).await?` → `Option[UserModel]`
+- `user.notes(state.db).await?` → `List[NoteModel]`
+
+### Scheduler / Cron nativo (`@cron`)
+```flowrust
+@cron("*/5 * * * *")
+async fn cleanup_expired(state: AppState): void {
+    # Se ejecuta automáticamente en segundo plano al arrancar la app
+}
+```
+Respaldado por `flowrust_runtime::cron::spawn_cron_task` y `cron_matches` sobre expresiones cron estándar de 5 campos (`min hora día mes día_semana`).
+
+### Seeders (`@seeder` y `flowrust db seed`)
+```flowrust
+@seeder
+async fn seed_admin(state: AppState): void {
+    let hashed = hash_password("secret123")?
+    let admin = UserActiveModel {
+        email: "admin@flowrust.dev",
+        password_hash: hashed,
+    }
+    let _saved = admin.insert(state.db).await?
+}
+```
+Ejecución desde la CLI:
+```bash
+flowrust db seed src/main.fr
+flowrust db seed src/main.fr --database-url postgres://...
+```
 

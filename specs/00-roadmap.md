@@ -152,3 +152,10 @@ Este documento centraliza el progreso técnico de **FlowRust**. Cada fase se mar
 - [x] Tipos estándar (`string`, `double`, `decimal`, `number`, `long`, `byte`, `void`, `List[T]`, `Array[T]`, `Dictionary[K, V]`, `Dict[K, V]`, `Map[K, V]`, `DateTime`, `Guid`/`Uuid`) en `codegen.rs` (incluyendo SQL ORM), `typecheck.rs`, `openapi.rs` y `flowrust-lsp`.
 - [x] `ApiResult[T]`, `ApiCreated[T]`, `ok()`, `created()`, `no_content()` y `Page.map(...)` en `flowrust-runtime`.
 - [x] Especificación `specs/24-modern-syntax-sugar.md`.
+
+## Fase 26 — LSP Inteligente, Coerción de Listas, Relaciones ORM, `@cron` y Seeders (`v0.1.2` / VS Code `v0.3.2`)
+- [x] `flowrust-lsp` + VS Code `v0.3.2`: dot-completion (`dto.` / `Note.`), `textDocument/signatureHelp`, `textDocument/inlayHint` y comando `FlowRust: Restart LSP Server`.
+- [x] Coerción automática de listas de strings (`["member"]`) en `codegen.rs` e `issue_token`.
+- [x] Helpers ORM generados (`find_with_<rel>` y `model.<rel>(db)`) para `@belongs_to` y `@has_many`.
+- [x] Scheduler nativo `@cron("*/5 * * * *")` en `flowrust-runtime::cron` y `codegen.rs`, más seeders `@seeder` con `flowrust db seed`.
+- [x] Especificación `specs/25-lsp-ergonomics-cron-seeders.md`.

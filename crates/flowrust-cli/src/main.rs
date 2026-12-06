@@ -820,7 +820,7 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("- `loader.rs`: Resuelve recursivamente `import \"ruta.fr\"` relativos con detección de ciclos, `LoadedProject` y `load_project_with_overrides` (buffers en memoria).\n");
     out.push_str("- `typecheck.rs`: Validación semántica previa a `rustc` (tipos duplicados, relaciones `@has_many`/`@belongs_to`, colisiones de rutas HTTP, `@require_role` sin `AuthUser`, `validator`, y chequeo profundo de `let`, `return`, campos, aridad, `if`/`not` y `match` exhaustivo).\n");
     out.push_str("- `formatter.rs`: `format_source` y `organize_and_format_source` (ordena y deduplica `import`s y formatea bloques a 4 espacios).\n");
-    out.push_str("- `codegen.rs`: Transpila AST a Rust idiomático (`SeaORM`, `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`), con `CodegenConfig` (inyección de `jobs`/`realtime`), coerción automática de literales `str`, auto-`.as_ref()` en `self.db`/`state.db` y `*ActiveModel` ergonómico.\n");
+    out.push_str("- `codegen.rs`: Transpila AST a Rust idiomático (`SeaORM`, `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`), con `CodegenConfig` (inyección de `jobs`/`realtime`), coerción automática de literales `str` y listas `[\"member\"]`, auto-`.as_ref()` en `self.db`/`state.db`, helpers ORM (`get_or_404`, `find_with_<rel>`, `<rel>(db)`), tareas `@cron` y `@seeder` (`--seed`).\n");
     out.push_str("- `openapi.rs`: Genera especificación `OpenAPI 3.1` desde el AST (`paths`, `components.schemas`, `bearerAuth`).\n");
     out.push_str("- `source_map.rs`: Mapea líneas Rust generadas a líneas originales `.fr` para traducir errores de `rustc --message-format=json`.\n\n");
 
@@ -834,7 +834,7 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("- `middleware.rs`: `RateLimiter`, `rate_limit_middleware` (`429`), `build_cors_layer`.\n");
     out.push_str("- `db.rs` & `pagination.rs`: `run_in_tx` (transacciones con rollback automático), `Migrator` (`_flowrust_migrations`), `PageQuery`, `Page<T>`, `paginate_select`.\n");
     out.push_str("- `observability.rs` & `openapi.rs`: `request_logging_middleware`, `health_router` (`/health/live`, `/health/ready`) y `openapi_router` (`/openapi.json`, `/docs` con Scalar UI, `/swagger` con Swagger UI).\n");
-    out.push_str("- `jobs.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `DatabaseJobStore` (`_flowrust_jobs` con reintentos), `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`, `RealtimeBackend` y `RedisRealtimeBackend` (`--features redis-pubsub` + `start_listener()`).\n\n");
+    out.push_str("- `jobs.rs`, `cron.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `DatabaseJobStore` (`_flowrust_jobs` con reintentos), `spawn_cron_task` / `cron_matches` (`@cron`), `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`, `RealtimeBackend` y `RedisRealtimeBackend` (`--features redis-pubsub` + `start_listener()`).\n\n");
 
     out.push_str("### 3. `crates/flowrust-cli` (CLI `flowrust`)\n");
     out.push_str("- `new <nombre> [--template basic|vertical-slice]`: Crea proyecto base o Vertical Slice (`shared/`, `requests/`, `responses/`, FluentValidation, `.env`, JWT, Scalar).\n");
@@ -844,12 +844,13 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("- `fmt [PATH] [--check]`: Formatea y reorganiza `import`s.\n");
     out.push_str("- `test [PATH]`: Compila y ejecuta bloques `test \"...\" { ... }`.\n");
     out.push_str("- `migrate status|sql|up|down`: Gestiona migraciones SeaORM.\n");
+    out.push_str("- `db seed [PATH] [--database-url ...]`: Ejecuta funciones `@seeder` para poblar datos iniciales.\n");
     out.push_str("- `dockerize`: Genera `Dockerfile` multi-stage y `.dockerignore`.\n");
     out.push_str("- `docs`: Sincroniza `specs/*.md` hacia `docs/specs-data.js`, `docs/llms.txt` y `docs/llms-full.txt`.\n\n");
 
     out.push_str("### 4. `crates/flowrust-lsp` y `editors/vscode/`\n");
-    out.push_str("- Servidor LSP sobre `stdio` (JSON-RPC 2.0) con soporte multi-archivo (`flowrust.toml` + `import`s), diagnósticos en vivo, autocompletado, hover, formateo (`textDocument/formatting`), *Go-to-Definition* (`F12`) y *Rename* (`F2`).\n");
-    out.push_str("- Extensión VS Code sin dependencias `npm` en runtime (`.vscodeignore` para `.vsix`), icono `.fr`, gramática TextMate y proveedores LSP completos.\n\n");
+    out.push_str("- Servidor LSP sobre `stdio` (JSON-RPC 2.0) con soporte multi-archivo (`flowrust.toml` + `import`s), diagnósticos en vivo, autocompletado contextual (`dto.` / `Note.`), *Signature Help* (`(` / `,`), *Inlay Hints* (`let x = ...`), hover, formateo (`textDocument/formatting`), *Go-to-Definition* (`F12`) y *Rename* (`F2`).\n");
+    out.push_str("- Extensión VS Code (`v0.3.2`) sin dependencias `npm` en runtime (`.vscodeignore` para `.vsix`), comando `FlowRust: Restart LSP Server`, icono `.fr`, gramática TextMate y proveedores LSP completos.\n\n");
 
     out.push_str("## Especificaciones Oficiales (`specs/*.md`)\n");
     for (slug, title, _) in specs {
@@ -923,7 +924,10 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("```flowrust\nuse reqwest.Client\nuse chrono.Utc\n\nasync fn consultar_externo() -> Result[str, ApiError] {\n    let now = Utc.now().to_rfc3339()\n    let _client = Client.new()\n    return Ok(f\"Listo en {now}\")\n}\n```\n\n");
 
     out.push_str("### 19. Sintaxis Moderna, Tipos Estándar y Extractores Cortos\n");
-    out.push_str("```flowrust\n# Retornos con ':' (alternativa a '->') y tipos estándar: string, long, double, decimal, byte, void, List[T], Dictionary[K, V], DateTime, Guid\nstruct ProductDto {\n    id: Guid\n    name: string\n    price: double\n    tags: List[string]\n    attrs: Dictionary[string, string]\n    created_at: DateTime\n}\n\n@group(\"/api/v1/notes\")\nmod modern_notes {\n    @get(\"/{id}\")\n    async fn get_note(state: AppState, id: Path[long]): ApiResult[NoteResponseDto] {\n        let note = Note.get_or_404(state.db, id).await?\n        return ok(to_note_response(note))\n    }\n\n    @post(\"/\")\n    async fn create_note(state: AppState, dto: Validated[CreateNoteDto]): ApiCreated[NoteResponseDto] {\n        let model = NoteActiveModel { title: dto.title, content: dto.content, archived: false, owner_id: 1 }\n        let saved = model.insert(state.db).await?\n        return created(to_note_response(saved))\n    }\n}\n```\n");
+    out.push_str("```flowrust\n# Retornos con ':' (alternativa a '->') y tipos estándar: string, long, double, decimal, byte, void, List[T], Dictionary[K, V], DateTime, Guid\nstruct ProductDto {\n    id: Guid\n    name: string\n    price: double\n    tags: List[string]\n    attrs: Dictionary[string, string]\n    created_at: DateTime\n}\n\n@group(\"/api/v1/notes\")\nmod modern_notes {\n    @get(\"/{id}\")\n    async fn get_note(state: AppState, id: Path[long]): ApiResult[NoteResponseDto] {\n        let note = Note.get_or_404(state.db, id).await?\n        return ok(to_note_response(note))\n    }\n\n    @post(\"/\")\n    async fn create_note(state: AppState, dto: Validated[CreateNoteDto]): ApiCreated[NoteResponseDto] {\n        let model = NoteActiveModel { title: dto.title, content: dto.content, archived: false, owner_id: 1 }\n        let saved = model.insert(state.db).await?\n        return created(to_note_response(saved))\n    }\n}\n```\n\n");
+
+    out.push_str("### 20. Coerción de Listas (`[\"member\"]`), Relaciones ORM (`find_with_*`), `@cron` y `@seeder`\n");
+    out.push_str("```flowrust\n@cron(\"*/5 * * * *\")\nasync fn cleanup_expired(state: AppState): void {\n    # Tarea periódica en segundo plano integrada en el arranque\n}\n\n@seeder\nasync fn seed_admin(state: AppState): void {\n    # Ejecutar con: flowrust db seed src/main.fr\n    let hashed = hash_password(\"secret123\")?\n    let _user = UserActiveModel { email: \"admin@flowrust.dev\", password_hash: hashed }.insert(state.db).await?\n}\n\nasync fn relaciones_y_jwt(state: AppState, id: long): Result[string, ApiError] {\n    let pair = Note.find_with_owner(state.db, id).await?\n    let note = Note.get_or_404(state.db, id).await?\n    let _owner = note.owner(state.db).await?\n    let token = issue_token(ref state.jwt, id.to_string(), [\"member\"])?\n    return Ok(token)\n}\n```\n");
     out
 }
 
