@@ -22,6 +22,7 @@
         <a href="#architecture">Pilares</a>
         <a href="#mapping">Tipos .fr</a>
         <a href="#config">Config .env</a>
+        <a href="#benchmarks">Benchmarks</a>
         <a href="#quickstart">CLI</a>
         <a href="docs.html" class="nav-cta">Documentación</a>
         <a href="llms.txt">llms.txt</a>
@@ -40,7 +41,8 @@
       </p>
       <div class="cta-row">
         <a href="https://marketplace.visualstudio.com/items?itemName=FlowRust.flowrust" target="_blank" rel="noopener" class="btn btn-primary">Instalar Extensión VS Code</a>
-        <a href="docs.html" class="btn">Explorar Documentación (25 Specs)</a>
+        <a href="docs.html" class="btn">Explorar Documentación (26 Specs)</a>
+        <a href="#benchmarks" class="btn">Ver Benchmarks</a>
         <a href="#comparator" class="btn">Comparador .fr → Rust</a>
         <a href="llms.txt" class="btn">llms.txt (para IA)</a>
       </div>
@@ -375,6 +377,116 @@ realtime_backend = "redis"     # memory | redis
 reqwest = { version = "0.12", features = ["json"] }
 chrono = { version = "0.4", features = ["serde"] }</pre>
         </div>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="section">
+      <h2 class="section-title">Benchmarks Reales (<code>oha -z 10s -c 100</code>)</h2>
+      <p class="section-sub">
+        Mismo endpoint JSON + validación de DTO + escritura en SQLite ejecutado en suite reproducible (<code>benchmarks/</code>).
+      </p>
+      <div class="cards" style="margin-bottom: 22px;">
+        <article class="card card-highlight">
+          <span class="card-badge">Latencia p99 · Líder</span>
+          <h3>5.94 ms bajo carga</h3>
+          <p><strong>~2× menor latencia p99</strong> que C# .NET 10 (11.48 ms) y Go (12.69 ms), y <strong>12–17× menor</strong> que Express y FastAPI.</p>
+        </article>
+        <article class="card card-highlight">
+          <span class="card-badge">Memoria · Binario Nativo</span>
+          <h3>11.15 MB RAM</h3>
+          <p><strong>6.9× menos memoria</strong> que Go (76.51 MB), <strong>9.0× menos</strong> que .NET 10 (99.89 MB) y <strong>9.4× menos</strong> que Node.js (105.3 MB).</p>
+        </article>
+        <article class="card card-highlight">
+          <span class="card-badge">Throughput · POST /items</span>
+          <h3>22,612.2 req/s</h3>
+          <p><strong>9.2×–10.6× más rápido</strong> que Express + Zod (2,468.7 req/s) y FastAPI (2,126.7 req/s) con validación + SQLite.</p>
+        </article>
+      </div>
+      <div class="table-wrap">
+        <table class="mapping-table">
+          <thead>
+            <tr>
+              <th>Framework</th>
+              <th><code>GET /ping</code> (RPS)</th>
+              <th><code>GET /ping</code> (p99)</th>
+              <th><code>POST /items</code> (RPS)</th>
+              <th><code>POST /items</code> (p99)</th>
+              <th>RAM</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>FlowRust (Axum + SeaORM)</strong> <span class="card-badge" style="margin-left: 6px;">🏆 Más rápido (p99) · Menor RAM</span></td>
+              <td>
+                <strong>27,513.5 req/s</strong>
+                <div class="bench-bar-track"><div class="bench-bar-fill" style="width: 31%;"></div></div>
+              </td>
+              <td><strong>4.98 ms</strong></td>
+              <td>
+                <strong>22,612.2 req/s</strong>
+                <div class="bench-bar-track"><div class="bench-bar-fill" style="width: 34%;"></div></div>
+              </td>
+              <td><strong>5.94 ms</strong></td>
+              <td><strong>11.15 MB</strong></td>
+            </tr>
+            <tr>
+              <td>Go (Gin + GORM)</td>
+              <td>
+                74,140.7 req/s
+                <div class="bench-bar-track"><div class="bench-bar-fill muted" style="width: 83%;"></div></div>
+              </td>
+              <td>11.13 ms</td>
+              <td>
+                <strong>66,148.5 req/s</strong>
+                <div class="bench-bar-track"><div class="bench-bar-fill muted" style="width: 100%;"></div></div>
+              </td>
+              <td>12.69 ms</td>
+              <td>76.51 MB</td>
+            </tr>
+            <tr>
+              <td>C# (.NET 10 + EF Core)</td>
+              <td>
+                <strong>89,817.5 req/s</strong>
+                <div class="bench-bar-track"><div class="bench-bar-fill muted" style="width: 100%;"></div></div>
+              </td>
+              <td>6.67 ms</td>
+              <td>
+                57,658.0 req/s
+                <div class="bench-bar-track"><div class="bench-bar-fill muted" style="width: 87%;"></div></div>
+              </td>
+              <td>11.48 ms</td>
+              <td>99.89 MB</td>
+            </tr>
+            <tr>
+              <td>Express + Zod (Node.js v20)</td>
+              <td>
+                5,359.3 req/s
+                <div class="bench-bar-track"><div class="bench-bar-fill muted" style="width: 6%;"></div></div>
+              </td>
+              <td>48.65 ms</td>
+              <td>
+                2,468.7 req/s
+                <div class="bench-bar-track"><div class="bench-bar-fill muted" style="width: 4%;"></div></div>
+              </td>
+              <td>72.70 ms</td>
+              <td>105.30 MB</td>
+            </tr>
+            <tr>
+              <td>FastAPI + Pydantic (Python 3.12)</td>
+              <td>
+                2,963.7 req/s
+                <div class="bench-bar-track"><div class="bench-bar-fill muted" style="width: 3%;"></div></div>
+              </td>
+              <td>57.82 ms</td>
+              <td>
+                2,126.7 req/s
+                <div class="bench-bar-track"><div class="bench-bar-fill muted" style="width: 3%;"></div></div>
+              </td>
+              <td>104.92 ms</td>
+              <td>4.18 MB*</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
 

@@ -35,4 +35,18 @@ cargo check --workspace
 cargo test --workspace
 ```
 
+## Benchmarks Reproducibles (`benchmarks/`)
+
+Pruebas de carga reales con `oha -z 10s -c 100` sobre el mismo escenario (JSON + validación de DTO + `INSERT` en SQLite):
+
+| Framework | `GET /ping` (RPS) | `GET /ping` (p99) | `POST /items` (RPS) | `POST /items` (p99) | RAM |
+|---|---:|---:|---:|---:|---:|
+| **🏆 FlowRust (Axum + SeaORM)** *(Más rápido en p99 · Menor RAM)* | 27,513.5 req/s | **4.98 ms** | 22,612.2 req/s | **5.94 ms** | **11.15 MB** |
+| **Go (Gin + GORM)** *(Mayor RPS en POST)* | 74,140.7 req/s | 11.13 ms | **66,148.5 req/s** | 12.69 ms | 76.51 MB |
+| **C# (.NET 10 + EF Core)** *(Mayor RPS en GET)* | **89,817.5 req/s** | 6.67 ms | 57,658.0 req/s | 11.48 ms | 99.89 MB |
+| **Express + Zod (Node.js v20)** | 5,359.3 req/s | 48.65 ms | 2,468.7 req/s | 72.70 ms | 105.30 MB |
+| **FastAPI + Pydantic (Python 3.12)** | 2,963.7 req/s | 57.82 ms | 2,126.7 req/s | 104.92 ms | 4.18 MB* |
+
+Ver detalles y cómo reproducirlos en [benchmarks/README.md](benchmarks/README.md).
+
 Consulta [specs/00-roadmap.md](specs/00-roadmap.md) para ver el progreso por fases.

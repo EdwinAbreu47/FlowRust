@@ -649,4 +649,20 @@ pre {
   border-color: rgba(249, 115, 22, 0.65);
   background: linear-gradient(180deg, rgba(249, 115, 22, 0.09), var(--bg-elev));
 }
+.bench-bar-track {
+  width: 100%;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 6px;
+}
+.bench-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f97316, #fb923c);
+}
+.bench-bar-fill.muted {
+  background: rgba(148, 163, 184, 0.55);
+}
 

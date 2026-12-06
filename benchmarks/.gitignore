@@ -1,0 +1,11 @@
+.flowrust/
+node_modules/
+.venv/
+bin/
+obj/
+publish/
+bench_go.exe
+*.db
+*.db-shm
+*.db-wal
+__pycache__/

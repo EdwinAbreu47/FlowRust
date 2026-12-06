@@ -1,0 +1,50 @@
+@table("bench_items")
+entity BenchItem {
+    @primary_key
+    id: long
+    title: string
+    price_cents: long
+}
+
+struct CreateBenchItemDto {
+    @min_len(3)
+    title: string
+    @range(1, 1000000)
+    price_cents: long
+}
+
+struct PingResponse {
+    ok: bool
+    framework: string
+}
+
+struct BenchItemResponse {
+    id: long
+    title: string
+    price_cents: long
+}
+
+@group("/api/v1/bench")
+mod bench_routes {
+    @get("/ping")
+    async fn ping(): ApiResult[PingResponse] {
+        return ok(PingResponse {
+            ok: true,
+            framework: "FlowRust",
+        })
+    }
+
+    @post("/items")
+    async fn create_item(state: AppState, dto: Validated[CreateBenchItemDto]): ApiCreated[BenchItemResponse] {
+        let model = BenchItemActiveModel {
+            title: dto.title,
+            price_cents: dto.price_cents,
+        }
+        let saved = model.insert(state.db).await?
+        return created(BenchItemResponse {
+            id: saved.id,
+            title: saved.title,
+            price_cents: saved.price_cents,
+        })
+    }
+}

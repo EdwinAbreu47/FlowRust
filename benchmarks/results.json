@@ -1,0 +1,42 @@
+﻿[
+    {
+        "framework":  "FlowRust (Axum + SeaORM)",
+        "ram_mb":  11.15,
+        "ping_rps":  27513.5,
+        "ping_p99_ms":  4.98,
+        "post_rps":  22612.2,
+        "post_p99_ms":  5.94
+    },
+    {
+        "framework":  "C# (.NET 10 + EF Core)",
+        "ram_mb":  99.89,
+        "ping_rps":  89817.5,
+        "ping_p99_ms":  6.67,
+        "post_rps":  57658.0,
+        "post_p99_ms":  11.48
+    },
+    {
+        "framework":  "Go (Gin + GORM)",
+        "ram_mb":  76.51,
+        "ping_rps":  74140.7,
+        "ping_p99_ms":  11.13,
+        "post_rps":  66148.5,
+        "post_p99_ms":  12.69
+    },
+    {
+        "framework":  "Express + Zod (Node.js)",
+        "ram_mb":  105.3,
+        "ping_rps":  5359.3,
+        "ping_p99_ms":  48.65,
+        "post_rps":  2468.7,
+        "post_p99_ms":  72.70
+    },
+    {
+        "framework":  "FastAPI + Pydantic (Python)",
+        "ram_mb":  4.18,
+        "ping_rps":  2963.7,
+        "ping_p99_ms":  57.82,
+        "post_rps":  2126.7,
+        "post_p99_ms":  104.92
+    }
+]
