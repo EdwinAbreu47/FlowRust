@@ -599,8 +599,16 @@ impl Codegen {
         self.indent += 1;
         self.line("use sea_orm::entity::prelude::*;");
         self.line("use serde::{Deserialize, Serialize};");
+        self.line("use flowrust_runtime::prelude::{DateTime, Utc};");
+        let has_float = columns
+            .iter()
+            .any(|c| self.emit_type(&c.node.ty.node).contains("f64"));
         self.out.push('\n');
-        self.line("#[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Deserialize)]");
+        if has_float {
+            self.line("#[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]");
+        } else {
+            self.line("#[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Deserialize)]");
+        }
         self.line(&format!("#[sea_orm(table_name = {table_name:?})]"));
         self.line("pub struct Model {");
         self.indent += 1;
