@@ -488,6 +488,23 @@ chrono = { version = "0.4", features = ["serde"] }</pre>
           </tbody>
         </table>
       </div>
+      <div class="cards" style="margin-top: 22px;">
+        <article class="card">
+          <span class="card-badge">Sin Garbage Collector</span>
+          <h3>Latencia Predecible y Baja RAM</h3>
+          <p>Al compilar a binario nativo Rust con LLVM, FlowRust libera memoria por <em>ownership</em> en compilación sin pausas de GC ni VM: <strong>5.94 ms p99</strong> y solo <strong>11.15 MB RAM</strong> frente a 76–105 MB en Go, .NET y Node.js.</p>
+        </article>
+        <article class="card">
+          <span class="card-badge">Tokio + Serde</span>
+          <h3>~10× Más Rápido que Node.js y Python</h3>
+          <p>Concurrencia multihilo real con <code>Tokio</code>, serialización generada en compilación con <code>Serde</code> y validadores sin reflexión dinámica ni overhead de intérprete.</p>
+        </article>
+        <article class="card">
+          <span class="card-badge">Stack Completo Activo</span>
+          <h3>Por Qué Go y .NET Tienen Más RPS Pico</h3>
+          <p>Los servidores mínimos de Go y .NET corrieron <strong>sin middlewares</strong>. FlowRust compitió con su stack de producción activado por defecto: <code>RateLimiter</code>, <code>RequestId (UUID)</code>, <code>request_logging_middleware</code> y <code>CORS</code>.</p>
+        </article>
+      </div>
     </section>
 
     <section id="quickstart" class="section">

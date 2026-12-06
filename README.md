@@ -47,6 +47,11 @@ Pruebas de carga reales con `oha -z 10s -c 100` sobre el mismo escenario (JSON +
 | **Express + Zod (Node.js v20)** | 5,359.3 req/s | 48.65 ms | 2,468.7 req/s | 72.70 ms | 105.30 MB |
 | **FastAPI + Pydantic (Python 3.12)** | 2,963.7 req/s | 57.82 ms | 2,126.7 req/s | 104.92 ms | 4.18 MB* |
 
+### ¿Por qué estos resultados?
+- **Cero Garbage Collector y binario nativo (`5.94 ms` p99 / `11.15 MB` RAM):** Al compilar a Rust nativo (Axum + Hyper + Tokio + SeaORM), FlowRust no tiene pausas de GC ni máquina virtual, logrando **~2× menor latencia p99** que Go y .NET 10 y **6.9×–9.4× menos memoria** que Go, .NET 10 y Node.js.
+- **Concurrencia multihilo + `Serde` sin reflexión:** Tokio reparte carga entre todos los núcleos y Serde/FluentValidation evitan reflexión o interpretación por request (**9.2×–10.6×** más rápido que Express + Zod y FastAPI + Pydantic).
+- **Stack de producción incluido por defecto:** A diferencia de las apps mínimas de Go (`gin.New()`) y .NET 10 (Minimal API) que corrieron sin middlewares, cada app FlowRust compitió con **`RateLimiter`**, **`RequestId (UUID)`**, **`request_logging_middleware`** y **`CORS`** activos por defecto.
+
 Ver detalles y cómo reproducirlos en [benchmarks/README.md](benchmarks/README.md).
 
 Consulta [specs/00-roadmap.md](specs/00-roadmap.md) para ver el progreso por fases.

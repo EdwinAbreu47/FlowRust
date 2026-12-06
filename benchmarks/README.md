@@ -29,5 +29,9 @@ powershell -ExecutionPolicy Bypass -File benchmarks/run_benchmarks.ps1
 | **FastAPI + Pydantic (Python 3.12)** | 2,963.7 req/s | 57.82 ms | 2,126.7 req/s | 104.92 ms | 4.18 MB* |
 
 > \* En Windows, el proceso padre de `.venv\Scripts\python.exe` reporta `4.18 MB` en `WorkingSet64` (el worker hijo de Uvicorn concentra la memoria real de Python).
-> **FlowRust** logra **la menor latencia p99 (`4.98 ms` / `5.94 ms`, ~2× más rápido en respuesta p99 que .NET 10 y Go)** y **el menor consumo de RAM real (`11.15 MB`, ~6.9× menos que Go, ~9.0× menos que .NET 10 y ~9.4× menos que Node.js)**, superando **~9.2×–10.6×** en RPS a Express + Zod y FastAPI + Pydantic en `POST /api/v1/bench/items`.
+
+## ¿Por qué estos resultados?
+- **Sin Garbage Collector (`4.98 ms` / `5.94 ms` p99 y `11.15 MB` RAM):** Rust gestiona memoria en tiempo de compilación (*ownership*), evitando pausas de GC que elevan la latencia `p99` en Go (`12.69 ms`) y .NET 10 (`11.48 ms`) y reduciendo la RAM **6.9×–9.4×** frente a Go, .NET 10 y Node.js.
+- **Multihilo con Tokio + `Serde` sin reflexión:** Supera **9.2×–10.6×** en RPS a Express + Zod y FastAPI + Pydantic al evitar overhead de intérprete/JIT y reflexión.
+- **Middlewares de producción activos por defecto:** FlowRust compitió con **`RateLimiter`**, **`SetRequestIdLayer` (UUID por petición)**, **`request_logging_middleware`** y **`CORS`** habilitados automáticamente, mientras que los servidores mínimos de Go y .NET 10 corrieron sin middlewares.
 
