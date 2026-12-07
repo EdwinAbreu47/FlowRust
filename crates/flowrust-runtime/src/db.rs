@@ -136,9 +136,24 @@ impl Migrator {
             let checksum = compute_checksum(&up_sql);
             let started = std::time::Instant::now();
 
+fn adapt_sql_for_backend(sql: &str, backend: sea_orm::DbBackend) -> String {
+    match backend {
+        sea_orm::DbBackend::Postgres => {
+            sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+                .replace("integer primary key autoincrement", "SERIAL PRIMARY KEY")
+        }
+        sea_orm::DbBackend::MySql => {
+            sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "INT AUTO_INCREMENT PRIMARY KEY")
+                .replace("integer primary key autoincrement", "INT AUTO_INCREMENT PRIMARY KEY")
+        }
+        _ => sql.to_string(),
+    }
+}
+
             run_in_tx(db, |tx| {
                 Box::pin(async move {
-                    for stmt in up_sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                    let adapted = adapt_sql_for_backend(&up_sql, backend);
+                    for stmt in adapted.split(';').map(str::trim).filter(|s| !s.is_empty()) {
                         tx.execute(Statement::from_string(backend, stmt.to_string())).await?;
                     }
                     let elapsed_ms = started.elapsed().as_millis() as i64;
