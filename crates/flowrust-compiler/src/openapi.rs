@@ -5,9 +5,11 @@ use crate::ast::*;
 /// Genera una especificación OpenAPI 3.1 en formato JSON directamente desde el AST.
 pub fn generate_openapi_json(program: &Program, title: &str, version: &str) -> String {
     let mut schemas = Vec::new();
+    let mut struct_map: BTreeMap<String, &StructDecl> = BTreeMap::new();
 
     for item in &program.items {
         if let Item::Struct(s) = &item.node {
+            struct_map.insert(s.name.clone(), s);
             let is_service = s.fields.iter().any(|f| {
                 let head = type_head(&f.node.ty.node);
                 matches!(
@@ -63,7 +65,7 @@ pub fn generate_openapi_json(program: &Program, title: &str, version: &str) -> S
                         if let Some(sub_path) = find_string_attr(&f.sig.attrs, method) {
                             let full_path = join_paths(&group_prefix, &sub_path);
                             let tag = resolve_operation_tag(m, &group_prefix, f);
-                            let op = emit_operation(&tag, method, f);
+                            let op = emit_operation(&tag, method, f, &struct_map);
                             paths.entry(full_path).or_default().push(op);
                         }
                     }
@@ -172,7 +174,12 @@ fn emit_struct_schema(s: &StructDecl) -> String {
     )
 }
 
-fn emit_operation(tag: &str, method: &str, f: &FnDecl) -> String {
+fn emit_operation(
+    tag: &str,
+    method: &str,
+    f: &FnDecl,
+    struct_map: &BTreeMap<String, &StructDecl>,
+) -> String {
     let mut sections = vec![
         format!("        \"operationId\": {}", json_str(&f.sig.name)),
         format!("        \"tags\": [{}]", json_str(tag)),
@@ -201,6 +208,27 @@ fn emit_operation(tag: &str, method: &str, f: &FnDecl) -> String {
                     json_str(&pname),
                     inner_schema
                 ));
+            } else if head == "Query" {
+                if let TypeExpr::Named { generics, .. } = &ty.node
+                    && let Some(q_ty) = generics.first()
+                {
+                    let q_name = type_head(&q_ty.node);
+                    if let Some(q_struct) = struct_map.get(&q_name) {
+                        for fld in &q_struct.fields {
+                            let is_opt = type_head(&fld.node.ty.node) == "Option";
+                            let schema_parts = type_to_json_schema_parts(&fld.node.ty.node).join(", ");
+                            params.push(format!(
+                                "{{ \"name\": {}, \"in\": \"query\", \"required\": {}, \"schema\": {{ {} }} }}",
+                                json_str(&fld.node.name),
+                                !is_opt,
+                                schema_parts
+                            ));
+                        }
+                    } else if q_name == "PageQuery" {
+                        params.push("{ \"name\": \"page\", \"in\": \"query\", \"required\": false, \"schema\": { \"type\": \"integer\" } }".to_string());
+                        params.push("{ \"name\": \"per_page\", \"in\": \"query\", \"required\": false, \"schema\": { \"type\": \"integer\" } }".to_string());
+                    }
+                }
             } else if head == "ValidatedJson" || head == "Validated" || head == "Json" {
                 if head == "ValidatedJson" || head == "Validated" {
                     has_validation = true;
@@ -412,6 +440,38 @@ mod auth_login_route {
         assert!(json.contains("\"tags\": [\"Authentication\"]"));
         assert!(!json.contains("create_note_route"));
         assert!(!json.contains("list_notes_route"));
+    }
+
+    #[test]
+    fn emits_query_parameters_for_query_extractors() {
+        let src = r#"
+struct ErpPageQuery {
+    page: Option[u64]
+    pagesize: Option[u64]
+    filter: Option[string]
+    sucursal: Option[long]
+}
+
+@group("/api/v1/erp/productos")
+mod productos_routes {
+    @get("/")
+    async fn list_productos(state: AppState, q: Query[ErpPageQuery]) -> ApiResult[Page[string]] {
+        return ok(Page.new([], 0, 1, 20))
+    }
+
+    @get("/legacy")
+    async fn list_legacy(state: AppState, q: Query[PageQuery]) -> ApiResult[Page[string]] {
+        return ok(Page.new([], 0, 1, 20))
+    }
+}
+"#;
+        let program = parse_source(src).unwrap();
+        let json = generate_openapi_json(&program, "ERP API", "0.1.8");
+        assert!(json.contains("\"name\": \"page\", \"in\": \"query\""));
+        assert!(json.contains("\"name\": \"pagesize\", \"in\": \"query\""));
+        assert!(json.contains("\"name\": \"filter\", \"in\": \"query\""));
+        assert!(json.contains("\"name\": \"sucursal\", \"in\": \"query\""));
+        assert!(json.contains("\"name\": \"per_page\", \"in\": \"query\""));
     }
 }
 

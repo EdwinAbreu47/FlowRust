@@ -15,5 +15,5 @@ name = "flowrust-lsp"
 path = "src/main.rs"
 
 [dependencies]
-flowrust-compiler = { version = "0.1.7", path = "../flowrust-compiler" }
+flowrust-compiler = { version = "0.1.8", path = "../flowrust-compiler" }
 serde_json.workspace = true
