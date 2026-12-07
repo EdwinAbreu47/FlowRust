@@ -509,6 +509,66 @@ async fn relaciones_y_jwt(state: AppState, id: long): Result[string, ApiError] {
 }
 ```
 
+### 21. Compatibilidad MySQL de Producción (`mysql_mode`), `PageQuery` (hasta 200) y Filtros con `Condition` (v0.1.6)
+- Al configurar `database_driver = "mysql"` en `flowrust.toml`, el compilador activa `mysql_mode` y genera un `FromQueryResult` tolerante que decodifica columnas `DECIMAL` a `double` (`f64`), `INT`/`UNSIGNED` a `long` (`i64`) y `DATE`/`DATETIME`/`JSON` a `string`, preservando tablas heredadas sin `ALTER TABLE`.
+- Las columnas en mayúsculas (ej. `RNC`) se normalizan a variantes `Column::Rnc` compatibles con `sea-orm-macros`, y `PageQuery` admite hasta `200` registros por página (`clamp(1, 200)`).
+
+```toml
+# flowrust.toml
+[project]
+name = "erp_mysql"
+version = "0.1.0"
+entry = "src/main.fr"
+database_driver = "mysql"
+```
+
+```flowrust
+use sea_orm.Condition
+use sea_orm.QueryOrder
+
+@table("myapp_producto")
+entity Producto {
+    @primary_key
+    id: long
+    codigo: string
+    nombre: string
+    precio: Option[double]   # En MySQL DECIMAL(10,2) decodifica directo a f64
+    RNC: Option[string]      # Variante ORM generada: ProductoColumn.Rnc
+    eliminado: bool
+}
+
+struct FiltroQuery {
+    page: Option[u64]
+    pagesize: Option[u64]
+    filter: Option[string]
+}
+
+fn prod_filter_cond(flt: Option[string]): Condition {
+    if flt.is_none() {
+        return Condition.all()
+    }
+    let f = flt.unwrap()
+    return Condition.any()
+        .add(ProductoColumn.Codigo.contains(f.clone()))
+        .add(ProductoColumn.Nombre.contains(f))
+}
+
+@group("/api/v1/productos")
+mod productos_routes {
+    @get("/")
+    async fn list_productos(state: AppState, q: Query[FiltroQuery]): ApiResult[Page[ProductoModel]] {
+        let flt = if q.filter.is_some() { Some(q.filter.clone().unwrap()) } else { None }
+        let sel = Producto.find()
+            .filter(ProductoColumn.Eliminado.eq(false))
+            .filter(prod_filter_cond(flt))
+            .order_by_desc(ProductoColumn.Id)
+        let pq = PageQuery { page: q.page, per_page: q.pagesize }
+        let page = paginate_select(sel, state.db, ref pq).await?
+        return ok(page)
+    }
+}
+```
+
 ================================================================================
 DOCUMENTACIÓN COMPLETA (SPECS)
 ================================================================================
