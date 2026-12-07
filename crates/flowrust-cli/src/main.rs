@@ -655,9 +655,9 @@ fn transpile_to_dir(
         ),
         None => {
             if codegen_cfg.enable_redis_realtime {
-                "flowrust-runtime = { version = \"0.1.1\", features = [\"redis-pubsub\"] }".to_string()
+                "flowrust-runtime = { version = \"0.1.6\", features = [\"redis-pubsub\"] }".to_string()
             } else {
-                "flowrust-runtime = \"0.1.1\"".to_string()
+                "flowrust-runtime = \"0.1.6\"".to_string()
             }
         }
     };
