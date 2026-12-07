@@ -5,11 +5,57 @@ use axum::{
 };
 
 /// Envoltorio estándar de respuesta JSON exitosa en FlowRust.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Cuando `T` es una respuesta paginada `Page<U>`, serializa `data` directamente
+/// como el arreglo de elementos y coloca `total`, `page`, `per_page` y `total_pages`
+/// en la raíz junto a `success` y `message`.
+#[derive(Debug, Clone, Deserialize)]
 pub struct ApiResponse<T> {
     pub success: bool,
     pub message: String,
     pub data: T,
+}
+
+impl<T: Serialize> Serialize for ApiResponse<T> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+
+        let data_val = serde_json::to_value(&self.data).map_err(serde::ser::Error::custom)?;
+        if let Value::Object(ref map) = data_val
+            && map.len() == 5
+            && let (
+                Some(items @ Value::Array(_)),
+                Some(total),
+                Some(page),
+                Some(per_page),
+                Some(total_pages),
+            ) = (
+                map.get("items"),
+                map.get("total"),
+                map.get("page"),
+                map.get("per_page"),
+                map.get("total_pages"),
+            )
+        {
+            let mut m = serializer.serialize_map(Some(7))?;
+            m.serialize_entry("success", &self.success)?;
+            m.serialize_entry("message", &self.message)?;
+            m.serialize_entry("data", items)?;
+            m.serialize_entry("total", total)?;
+            m.serialize_entry("page", page)?;
+            m.serialize_entry("per_page", per_page)?;
+            m.serialize_entry("total_pages", total_pages)?;
+            return m.end();
+        }
+
+        let mut m = serializer.serialize_map(Some(3))?;
+        m.serialize_entry("success", &self.success)?;
+        m.serialize_entry("message", &self.message)?;
+        m.serialize_entry("data", &data_val)?;
+        m.end()
+    }
 }
 
 /// Alias ergonómico para respuestas JSON exitosas con plantilla `{ success, message, data }`.
@@ -366,5 +412,20 @@ mod tests {
         assert!(res_created.success);
         assert_eq!(res_created.message, "Recurso creado");
         assert_eq!(res_created.data, "nuevo");
+    }
+
+    #[test]
+    fn api_response_flattens_page_without_items_nesting() {
+        let page = crate::pagination::Page::new(vec!["a", "b"], 10, 2, 2);
+        let Json(res) = ok(page).unwrap();
+        let json_val = serde_json::to_value(&res).unwrap();
+        assert_eq!(json_val["success"], true);
+        assert_eq!(json_val["message"], "OK");
+        assert_eq!(json_val["data"], json!(["a", "b"]));
+        assert_eq!(json_val["total"], 10);
+        assert_eq!(json_val["page"], 2);
+        assert_eq!(json_val["per_page"], 2);
+        assert_eq!(json_val["total_pages"], 5);
+        assert!(json_val.get("items").is_none());
     }
 }
