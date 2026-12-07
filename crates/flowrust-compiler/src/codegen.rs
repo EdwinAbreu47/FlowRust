@@ -8,7 +8,16 @@ use crate::{
 
 /// Transpila un `Program` AST de FlowRust a código fuente Rust idiomático.
 pub fn generate_rust(program: &Program) -> Result<String, CompileError> {
+    generate_rust_with_config(program, &CodegenConfig::default())
+}
+
+/// Transpila un `Program` AST de FlowRust a código fuente Rust con opciones de backend.
+pub fn generate_rust_with_config(
+    program: &Program,
+    codegen_cfg: &CodegenConfig,
+) -> Result<String, CompileError> {
     let mut cg = Codegen::new();
+    cg.mysql_mode = codegen_cfg.mysql_mode;
     cg.emit_program(program)?;
     Ok(cg.out)
 }
@@ -18,6 +27,7 @@ pub fn generate_rust(program: &Program) -> Result<String, CompileError> {
 pub struct CodegenConfig {
     pub enable_jobs: bool,
     pub enable_redis_realtime: bool,
+    pub mysql_mode: bool,
 }
 
 /// Genera un `main.rs` ejecutable completo a partir de un `Program` AST.
@@ -32,7 +42,7 @@ pub fn generate_executable_rust_with_config(
     program: &Program,
     codegen_cfg: &CodegenConfig,
 ) -> Result<String, CompileError> {
-    let mut body = generate_rust(program)?;
+    let mut body = generate_rust_with_config(program, codegen_cfg)?;
 
     let has_main = program
         .items
@@ -272,6 +282,7 @@ struct Codegen {
     fn_string_list_params: BTreeMap<String, Vec<bool>>,
     entity_relation_methods: std::collections::HashSet<String>,
     current_fn_returns_str: bool,
+    mysql_mode: bool,
 }
 
 impl Codegen {
@@ -288,6 +299,7 @@ impl Codegen {
             fn_string_list_params,
             entity_relation_methods: std::collections::HashSet::new(),
             current_fn_returns_str: false,
+            mysql_mode: false,
         }
     }
 
@@ -371,6 +383,54 @@ impl Codegen {
             }
         }
         self.out.push('\n');
+
+        if self.mysql_mode {
+            self.line("fn __flowrust_mysql_get_i64(row: &sea_orm::QueryResult, pre: &str, col: &str) -> Result<i64, sea_orm::DbErr> {");
+            self.line("    if let Ok(v) = row.try_get::<i64>(pre, col) { return Ok(v); }");
+            self.line("    if let Ok(v) = row.try_get::<i32>(pre, col) { return Ok(v as i64); }");
+            self.line("    if let Ok(v) = row.try_get::<u32>(pre, col) { return Ok(v as i64); }");
+            self.line("    if let Ok(v) = row.try_get::<u64>(pre, col) { return Ok(v as i64); }");
+            self.line("    if let Ok(v) = row.try_get::<i16>(pre, col) { return Ok(v as i64); }");
+            self.line("    if let Ok(v) = row.try_get::<u16>(pre, col) { return Ok(v as i64); }");
+            self.line("    row.try_get::<i64>(pre, col)");
+            self.line("}");
+            self.line("fn __flowrust_mysql_get_opt_i64(row: &sea_orm::QueryResult, pre: &str, col: &str) -> Result<Option<i64>, sea_orm::DbErr> {");
+            self.line("    if let Ok(v) = row.try_get::<Option<i64>>(pre, col) { return Ok(v); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<i32>>(pre, col) { return Ok(v.map(|x| x as i64)); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<u32>>(pre, col) { return Ok(v.map(|x| x as i64)); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<u64>>(pre, col) { return Ok(v.map(|x| x as i64)); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<i16>>(pre, col) { return Ok(v.map(|x| x as i64)); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<u16>>(pre, col) { return Ok(v.map(|x| x as i64)); }");
+            self.line("    row.try_get::<Option<i64>>(pre, col)");
+            self.line("}");
+            self.line("fn __flowrust_mysql_get_f64(row: &sea_orm::QueryResult, pre: &str, col: &str) -> Result<f64, sea_orm::DbErr> {");
+            self.line("    if let Ok(v) = row.try_get::<f64>(pre, col) { return Ok(v); }");
+            self.line("    if let Ok(v) = row.try_get::<sea_orm::prelude::Decimal>(pre, col) { return Ok(v.to_string().parse::<f64>().unwrap_or(0.0)); }");
+            self.line("    if let Ok(v) = row.try_get::<f32>(pre, col) { return Ok(v as f64); }");
+            self.line("    row.try_get::<f64>(pre, col)");
+            self.line("}");
+            self.line("fn __flowrust_mysql_get_opt_f64(row: &sea_orm::QueryResult, pre: &str, col: &str) -> Result<Option<f64>, sea_orm::DbErr> {");
+            self.line("    if let Ok(v) = row.try_get::<Option<f64>>(pre, col) { return Ok(v); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<sea_orm::prelude::Decimal>>(pre, col) { return Ok(v.map(|d| d.to_string().parse::<f64>().unwrap_or(0.0))); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<f32>>(pre, col) { return Ok(v.map(|x| x as f64)); }");
+            self.line("    row.try_get::<Option<f64>>(pre, col)");
+            self.line("}");
+            self.line("fn __flowrust_mysql_get_string(row: &sea_orm::QueryResult, pre: &str, col: &str) -> Result<String, sea_orm::DbErr> {");
+            self.line("    if let Ok(v) = row.try_get::<String>(pre, col) { return Ok(v); }");
+            self.line("    if let Ok(v) = row.try_get::<sea_orm::prelude::Date>(pre, col) { return Ok(v.to_string()); }");
+            self.line("    if let Ok(v) = row.try_get::<sea_orm::prelude::DateTime>(pre, col) { return Ok(v.to_string()); }");
+            self.line("    if let Ok(v) = row.try_get::<sea_orm::prelude::Json>(pre, col) { return Ok(v.to_string()); }");
+            self.line("    row.try_get::<String>(pre, col)");
+            self.line("}");
+            self.line("fn __flowrust_mysql_get_opt_string(row: &sea_orm::QueryResult, pre: &str, col: &str) -> Result<Option<String>, sea_orm::DbErr> {");
+            self.line("    if let Ok(v) = row.try_get::<Option<String>>(pre, col) { return Ok(v); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<sea_orm::prelude::Date>>(pre, col) { return Ok(v.map(|x| x.to_string())); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<sea_orm::prelude::DateTime>>(pre, col) { return Ok(v.map(|x| x.to_string())); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<sea_orm::prelude::Json>>(pre, col) { return Ok(v.map(|x| x.to_string())); }");
+            self.line("    row.try_get::<Option<String>>(pre, col)");
+            self.line("}");
+            self.out.push('\n');
+        }
 
         for item in &program.items {
             if !matches!(&item.node, Item::Test(_) | Item::Use(_)) {
@@ -604,39 +664,219 @@ impl Codegen {
             .iter()
             .any(|c| self.emit_type(&c.node.ty.node).contains("f64"));
         self.out.push('\n');
-        if has_float {
-            self.line("#[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]");
-        } else {
-            self.line("#[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Deserialize)]");
-        }
-        self.line(&format!("#[sea_orm(table_name = {table_name:?})]"));
-        self.line("pub struct Model {");
-        self.indent += 1;
+        if self.mysql_mode {
+            self.line("#[derive(Copy, Clone, Default, Debug, DeriveEntity)]");
+            self.line(&format!("#[sea_orm(table_name = {table_name:?})]"));
+            self.line("pub struct Entity;");
+            self.out.push('\n');
 
-        for field in &columns {
-            if let Some(pk_attr) = find_attr(&field.node.attrs, "primary_key") {
-                let auto_inc = find_named_bool_arg(pk_attr, "auto_increment");
-                if auto_inc == Some(false) {
-                    self.line("#[sea_orm(primary_key, auto_increment = false)]");
+            self.line("#[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]");
+            self.line("pub enum Column {");
+            self.indent += 1;
+            for field in &columns {
+                let variant = to_pascal_case(&field.node.name);
+                let col_name = &field.node.name;
+                self.line(&format!("#[sea_orm(column_name = {col_name:?})]"));
+                self.line(&format!("{variant},"));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.out.push('\n');
+
+            self.line("impl sea_orm::prelude::ColumnTrait for Column {");
+            self.indent += 1;
+            self.line("type EntityName = Entity;");
+            self.line("fn def(&self) -> sea_orm::prelude::ColumnDef {");
+            self.indent += 1;
+            self.line("match self {");
+            self.indent += 1;
+            for field in &columns {
+                let variant = to_pascal_case(&field.node.name);
+                let ty = self.emit_type(&field.node.ty.node);
+                let is_opt = ty.starts_with("Option<") && ty.ends_with('>');
+                let inner_ty = if is_opt {
+                    &ty["Option<".len()..ty.len() - 1]
                 } else {
-                    self.line("#[sea_orm(primary_key)]");
+                    ty.as_str()
+                };
+                let col_type = match inner_ty {
+                    "i64" => "ColumnType::BigInteger",
+                    "i32" => "ColumnType::Integer",
+                    "u32" => "ColumnType::Unsigned",
+                    "u64" => "ColumnType::BigUnsigned",
+                    "u16" => "ColumnType::SmallUnsigned",
+                    "u8" => "ColumnType::TinyUnsigned",
+                    "f64" => "ColumnType::Double",
+                    "bool" => "ColumnType::Boolean",
+                    "DateTime<Utc>" => "ColumnType::TimestampWithTimeZone",
+                    "Uuid" => "ColumnType::Uuid",
+                    _ => "ColumnType::Text",
+                };
+                let mut expr = format!("{col_type}.def()");
+                if is_opt || has_attr(&field.node.attrs, "nullable") {
+                    expr.push_str(".nullable()");
+                }
+                if has_attr(&field.node.attrs, "unique") {
+                    expr.push_str(".unique()");
+                }
+                if let Some(def) = find_string_attr(&field.node.attrs, "default") {
+                    expr.push_str(&format!(".default_value({def:?})"));
+                }
+                self.line(&format!("Self::{variant} => {expr},"));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.out.push('\n');
+
+            let mut pk_fields = Vec::new();
+            let mut pk_auto_inc = true;
+            for field in &columns {
+                if let Some(pk_attr) = find_attr(&field.node.attrs, "primary_key") {
+                    pk_fields.push(field);
+                    if find_named_bool_arg(pk_attr, "auto_increment") == Some(false) {
+                        pk_auto_inc = false;
+                    }
                 }
             }
-            if has_attr(&field.node.attrs, "unique") {
-                self.line("#[sea_orm(unique)]");
+            let pk_auto_inc = pk_auto_inc && pk_fields.len() == 1;
+            self.line("#[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]");
+            self.line("pub enum PrimaryKey {");
+            self.indent += 1;
+            for pkf in &pk_fields {
+                self.line(&format!("{},", to_pascal_case(&pkf.node.name)));
             }
-            if has_attr(&field.node.attrs, "nullable") {
-                self.line("#[sea_orm(nullable)]");
-            }
-            if let Some(def) = find_string_attr(&field.node.attrs, "default") {
-                self.line(&format!("#[sea_orm(default_value = {def:?})]"));
-            }
-            let ty = self.emit_type(&field.node.ty.node);
-            self.line(&format!("pub {}: {ty},", field.node.name));
-        }
+            self.indent -= 1;
+            self.line("}");
+            let pk_ty = if pk_fields.len() == 1 {
+                self.emit_type(&pk_fields[0].node.ty.node)
+            } else {
+                let parts: Vec<String> = pk_fields
+                    .iter()
+                    .map(|f| self.emit_type(&f.node.ty.node))
+                    .collect();
+                format!("({})", parts.join(", "))
+            };
+            self.line("impl PrimaryKeyTrait for PrimaryKey {");
+            self.indent += 1;
+            self.line(&format!("type ValueType = {pk_ty};"));
+            self.line(&format!("fn auto_increment() -> bool {{ {pk_auto_inc} }}"));
+            self.indent -= 1;
+            self.line("}");
+            self.out.push('\n');
 
-        self.indent -= 1;
-        self.line("}");
+            if has_float {
+                self.line("#[derive(Clone, Debug, PartialEq, DeriveActiveModel, Serialize, Deserialize)]");
+            } else {
+                self.line("#[derive(Clone, Debug, PartialEq, Eq, DeriveActiveModel, Serialize, Deserialize)]");
+            }
+            self.line("pub struct Model {");
+            self.indent += 1;
+            for field in &columns {
+                let ty = self.emit_type(&field.node.ty.node);
+                self.line(&format!("pub {}: {ty},", field.node.name));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.out.push('\n');
+
+            self.line("impl sea_orm::ModelTrait for Model {");
+            self.indent += 1;
+            self.line("type Entity = Entity;");
+            self.line("fn get(&self, c: Column) -> sea_orm::Value {");
+            self.indent += 1;
+            self.line("match c {");
+            self.indent += 1;
+            for field in &columns {
+                let variant = to_pascal_case(&field.node.name);
+                let fname = &field.node.name;
+                self.line(&format!("Column::{variant} => self.{fname}.clone().into(),"));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.line("fn set(&mut self, c: Column, v: sea_orm::Value) {");
+            self.indent += 1;
+            self.line("match c {");
+            self.indent += 1;
+            for field in &columns {
+                let variant = to_pascal_case(&field.node.name);
+                let fname = &field.node.name;
+                self.line(&format!("Column::{variant} => self.{fname} = v.unwrap(),"));
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.out.push('\n');
+
+            self.line("impl sea_orm::FromQueryResult for Model {");
+            self.indent += 1;
+            self.line("fn from_query_result(row: &sea_orm::QueryResult, pre: &str) -> std::result::Result<Self, sea_orm::DbErr> {");
+            self.indent += 1;
+            self.line("Ok(Self {");
+            self.indent += 1;
+            for field in &columns {
+                let fname = &field.node.name;
+                let ty = self.emit_type(&field.node.ty.node);
+                let getter = match ty.as_str() {
+                    "i64" => format!("super::__flowrust_mysql_get_i64(row, pre, {fname:?})?"),
+                    "Option<i64>" => format!("super::__flowrust_mysql_get_opt_i64(row, pre, {fname:?})?"),
+                    "f64" => format!("super::__flowrust_mysql_get_f64(row, pre, {fname:?})?"),
+                    "Option<f64>" => format!("super::__flowrust_mysql_get_opt_f64(row, pre, {fname:?})?"),
+                    "String" => format!("super::__flowrust_mysql_get_string(row, pre, {fname:?})?"),
+                    "Option<String>" => format!("super::__flowrust_mysql_get_opt_string(row, pre, {fname:?})?"),
+                    _ => format!("row.try_get(pre, {fname:?})?"),
+                };
+                self.line(&format!("{fname}: {getter},"));
+            }
+            self.indent -= 1;
+            self.line("})");
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+        } else {
+            if has_float {
+                self.line("#[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]");
+            } else {
+                self.line("#[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Deserialize)]");
+            }
+            self.line(&format!("#[sea_orm(table_name = {table_name:?})]"));
+            self.line("pub struct Model {");
+            self.indent += 1;
+
+            for field in &columns {
+                if let Some(pk_attr) = find_attr(&field.node.attrs, "primary_key") {
+                    let auto_inc = find_named_bool_arg(pk_attr, "auto_increment");
+                    if auto_inc == Some(false) {
+                        self.line("#[sea_orm(primary_key, auto_increment = false)]");
+                    } else {
+                        self.line("#[sea_orm(primary_key)]");
+                    }
+                }
+                if has_attr(&field.node.attrs, "unique") {
+                    self.line("#[sea_orm(unique)]");
+                }
+                if has_attr(&field.node.attrs, "nullable") {
+                    self.line("#[sea_orm(nullable)]");
+                }
+                if let Some(def) = find_string_attr(&field.node.attrs, "default") {
+                    self.line(&format!("#[sea_orm(default_value = {def:?})]"));
+                }
+                let ty = self.emit_type(&field.node.ty.node);
+                self.line(&format!("pub {}: {ty},", field.node.name));
+            }
+
+            self.indent -= 1;
+            self.line("}");
+        }
         self.out.push('\n');
         self.line("#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]");
         if relations.is_empty() {
@@ -1818,7 +2058,12 @@ fn to_pascal_case(s: &str) -> String {
     s.split('_')
         .filter(|part| !part.is_empty())
         .map(|part| {
-            let mut chars = part.chars();
+            let norm = if part.len() > 1 && part.chars().all(|c| !c.is_lowercase()) {
+                part.to_lowercase()
+            } else {
+                part.to_string()
+            };
+            let mut chars = norm.chars();
             match chars.next() {
                 Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
                 None => String::new(),
@@ -2110,6 +2355,7 @@ mod ping_routes {
         let cfg = super::CodegenConfig {
             enable_jobs: true,
             enable_redis_realtime: true,
+            mysql_mode: false,
         };
         let rust = super::generate_executable_rust_with_config(&program, &cfg).unwrap();
         assert!(rust.contains("pub jobs: DatabaseJobStore,"));
@@ -2264,6 +2510,35 @@ mod health_routes {
         let rust = super::generate_executable_rust(&program).unwrap();
         assert!(rust.contains("flowrust_runtime::cron::spawn_cron_task(\"cleanup_expired\", \"*/5 * * * *\""));
         assert!(rust.contains("cleanup_expired(st).await"));
+    }
+
+    #[test]
+    fn emits_mysql_tolerant_from_query_result_when_mysql_mode_enabled() {
+        let src = r#"@table("myapp_empresa")
+entity MyappEmpresa {
+    @primary_key
+    id: long
+    RNC: Option[string]
+    precio: double
+    version_permisos: long
+}
+"#;
+        let program = crate::parse_source(src).unwrap();
+        let default_rust = super::generate_rust(&program).unwrap();
+        assert!(default_rust.contains("DeriveEntityModel"));
+        assert!(!default_rust.contains("__flowrust_mysql_get_i64"));
+
+        let mysql_cfg = super::CodegenConfig {
+            mysql_mode: true,
+            ..Default::default()
+        };
+        let mysql_rust = super::generate_rust_with_config(&program, &mysql_cfg).unwrap();
+        assert!(mysql_rust.contains("__flowrust_mysql_get_i64"));
+        assert!(mysql_rust.contains("__flowrust_mysql_get_f64"));
+        assert!(mysql_rust.contains("__flowrust_mysql_get_opt_string"));
+        assert!(mysql_rust.contains("impl sea_orm::FromQueryResult for Model"));
+        assert!(mysql_rust.contains("Column::Rnc"));
+        assert!(!mysql_rust.contains("DeriveEntityModel"));
     }
 }
 

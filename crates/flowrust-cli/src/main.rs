@@ -1077,7 +1077,10 @@ fn read_manifest_options(
             let val = rest.trim_start_matches([' ', '=']).trim().trim_matches('"');
             db_feature = match val {
                 "postgres" | "postgresql" => "sqlx-postgres",
-                "mysql" => "sqlx-mysql",
+                "mysql" => {
+                    cfg.mysql_mode = true;
+                    "sqlx-mysql"
+                }
                 _ => "sqlx-sqlite",
             };
         } else if let Some(rest) = trimmed.strip_prefix("jobs_backend") {
