@@ -420,6 +420,8 @@ impl Codegen {
             self.line("    if let Ok(v) = row.try_get::<sea_orm::prelude::Date>(pre, col) { return Ok(v.to_string()); }");
             self.line("    if let Ok(v) = row.try_get::<sea_orm::prelude::DateTime>(pre, col) { return Ok(v.to_string()); }");
             self.line("    if let Ok(v) = row.try_get::<sea_orm::prelude::Json>(pre, col) { return Ok(v.to_string()); }");
+            self.line("    if let Ok(v) = row.try_get::<sea_orm::prelude::DateTimeUtc>(pre, col) { return Ok(v.to_string()); }");
+            self.line("    if let Ok(v) = row.try_get::<sea_orm::prelude::Uuid>(pre, col) { return Ok(v.to_string()); }");
             self.line("    row.try_get::<String>(pre, col)");
             self.line("}");
             self.line("fn __flowrust_mysql_get_opt_string(row: &sea_orm::QueryResult, pre: &str, col: &str) -> Result<Option<String>, sea_orm::DbErr> {");
@@ -427,6 +429,8 @@ impl Codegen {
             self.line("    if let Ok(v) = row.try_get::<Option<sea_orm::prelude::Date>>(pre, col) { return Ok(v.map(|x| x.to_string())); }");
             self.line("    if let Ok(v) = row.try_get::<Option<sea_orm::prelude::DateTime>>(pre, col) { return Ok(v.map(|x| x.to_string())); }");
             self.line("    if let Ok(v) = row.try_get::<Option<sea_orm::prelude::Json>>(pre, col) { return Ok(v.map(|x| x.to_string())); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<sea_orm::prelude::DateTimeUtc>>(pre, col) { return Ok(v.map(|x| x.to_string())); }");
+            self.line("    if let Ok(v) = row.try_get::<Option<sea_orm::prelude::Uuid>>(pre, col) { return Ok(v.map(|x| x.to_string())); }");
             self.line("    row.try_get::<Option<String>>(pre, col)");
             self.line("}");
             self.out.push('\n');
@@ -2611,6 +2615,8 @@ entity MyappEmpresa {
         assert!(mysql_rust.contains("__flowrust_mysql_get_i64"));
         assert!(mysql_rust.contains("__flowrust_mysql_get_f64"));
         assert!(mysql_rust.contains("__flowrust_mysql_get_opt_string"));
+        assert!(mysql_rust.contains("sea_orm::prelude::DateTimeUtc"));
+        assert!(mysql_rust.contains("sea_orm::prelude::Uuid"));
         assert!(mysql_rust.contains("impl sea_orm::FromQueryResult for Model"));
         assert!(mysql_rust.contains("Column::Rnc"));
         assert!(!mysql_rust.contains("DeriveEntityModel"));

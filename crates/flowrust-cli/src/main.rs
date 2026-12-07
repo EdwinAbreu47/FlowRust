@@ -761,9 +761,9 @@ fn transpile_to_dir(
         ),
         None => {
             if codegen_cfg.enable_redis_realtime {
-                "flowrust-runtime = { version = \"0.1.10\", features = [\"redis-pubsub\"] }".to_string()
+                "flowrust-runtime = { version = \"0.1.11\", features = [\"redis-pubsub\"] }".to_string()
             } else {
-                "flowrust-runtime = \"0.1.10\"".to_string()
+                "flowrust-runtime = \"0.1.11\"".to_string()
             }
         }
     };
@@ -924,7 +924,7 @@ fn cmd_docs(specs_dir: &Path, out_dir: &Path) {
     );
 }
 
-fn build_llms_txt(specs: &[(String, String, String)]) -> String {
+fn build_llms_txt(_specs: &[(String, String, String)]) -> String {
     let mut out = String::new();
     out.push_str("# FlowRust\n\n");
     out.push_str("> Lenguaje y framework web expresivo con sintaxis de bloques `{ }` sin `;` obligatorio que transpila a Rust nativo sobre Axum, SeaORM, Tokio, Mediator, FluentValidation, JWT y Argon2.\n\n");
@@ -1351,7 +1351,10 @@ fn read_manifest_options(
         if let Some(rest) = trimmed.strip_prefix("database_driver") {
             let val = rest.trim_start_matches([' ', '=']).trim().trim_matches('"');
             db_feature = match val {
-                "postgres" | "postgresql" => "sqlx-postgres",
+                "postgres" | "postgresql" => {
+                    cfg.mysql_mode = true;
+                    "sqlx-postgres"
+                }
                 "mysql" => {
                     cfg.mysql_mode = true;
                     "sqlx-mysql"
