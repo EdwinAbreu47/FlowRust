@@ -19,7 +19,10 @@ pub mod prelude {
     pub use crate::config::AppConfig;
     pub use crate::cron::spawn_cron_task;
     pub use crate::db::{MigrationStep, Migrator, run_in_tx};
-    pub use crate::error::{ApiCreated, ApiError, ApiResult, ValidationFailure, created, no_content, ok};
+    pub use crate::error::{
+        ApiCreated, ApiError, ApiResponse, ApiResult, RawApiCreated, RawApiResult,
+        ValidationFailure, created, created_msg, no_content, ok, ok_msg, raw_created, raw_ok,
+    };
     pub use crate::fluent_validation::{FluentField, FluentValidator, RuleBuilder, ValidationResult};
     pub use crate::jobs::{BackgroundJob, JobQueue};
     pub use crate::mediator::{Command, CommandHandler, Mediator, Query, QueryHandler};

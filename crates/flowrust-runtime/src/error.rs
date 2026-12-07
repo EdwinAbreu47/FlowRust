@@ -4,19 +4,75 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-/// Alias ergonómico para respuestas JSON exitosas con `ApiError`.
-pub type ApiResult<T> = Result<Json<T>, ApiError>;
+/// Envoltorio estándar de respuesta JSON exitosa en FlowRust.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiResponse<T> {
+    pub success: bool,
+    pub message: String,
+    pub data: T,
+}
 
-/// Alias ergonómico para respuestas `201 Created` con cuerpo JSON.
-pub type ApiCreated<T> = Result<(StatusCode, Json<T>), ApiError>;
+/// Alias ergonómico para respuestas JSON exitosas con plantilla `{ success, message, data }`.
+pub type ApiResult<T> = Result<Json<ApiResponse<T>>, ApiError>;
 
-/// Helper ergonómico equivalente a `Ok(Json(data))`.
+/// Alias ergonómico para respuestas `201 Created` con plantilla `{ success, message, data }`.
+pub type ApiCreated<T> = Result<(StatusCode, Json<ApiResponse<T>>), ApiError>;
+
+/// Alias para respuestas JSON directas sin envoltorio `ApiResponse`.
+pub type RawApiResult<T> = Result<Json<T>, ApiError>;
+
+/// Alias para respuestas `201 Created` directas sin envoltorio `ApiResponse`.
+pub type RawApiCreated<T> = Result<(StatusCode, Json<T>), ApiError>;
+
+/// Helper ergonómico que envuelve `data` en `{ success: true, message: "OK", data }`.
 pub fn ok<T>(data: T) -> ApiResult<T> {
+    Ok(Json(ApiResponse {
+        success: true,
+        message: "OK".to_string(),
+        data,
+    }))
+}
+
+/// Helper ergonómico con mensaje personalizado `{ success: true, message, data }`.
+pub fn ok_msg<T>(data: T, message: impl Into<String>) -> ApiResult<T> {
+    Ok(Json(ApiResponse {
+        success: true,
+        message: message.into(),
+        data,
+    }))
+}
+
+/// Helper ergonómico para `201 Created` con `{ success: true, message: "Creado exitosamente", data }`.
+pub fn created<T>(data: T) -> ApiCreated<T> {
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiResponse {
+            success: true,
+            message: "Creado exitosamente".to_string(),
+            data,
+        }),
+    ))
+}
+
+/// Helper ergonómico para `201 Created` con mensaje personalizado.
+pub fn created_msg<T>(data: T, message: impl Into<String>) -> ApiCreated<T> {
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiResponse {
+            success: true,
+            message: message.into(),
+            data,
+        }),
+    ))
+}
+
+/// Helper para respuestas JSON directas `200 OK` sin envoltorio `ApiResponse`.
+pub fn raw_ok<T>(data: T) -> RawApiResult<T> {
     Ok(Json(data))
 }
 
-/// Helper ergonómico equivalente a `Ok((StatusCode::CREATED, Json(data)))`.
-pub fn created<T>(data: T) -> ApiCreated<T> {
+/// Helper para respuestas JSON directas `201 Created` sin envoltorio `ApiResponse`.
+pub fn raw_created<T>(data: T) -> RawApiCreated<T> {
     Ok((StatusCode::CREATED, Json(data)))
 }
 
@@ -73,7 +129,9 @@ pub struct ValidationFailure {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ApiErrorBody {
+    pub success: bool,
     pub codigo: String,
+    pub message: String,
     pub mensaje: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detalles: Option<Value>,
@@ -163,42 +221,58 @@ impl ApiError {
                 mensaje,
                 detalles,
             } => ApiErrorBody {
+                success: false,
                 codigo: codigo.clone(),
+                message: mensaje.clone(),
                 mensaje: mensaje.clone(),
                 detalles: detalles.clone(),
             },
             Self::Unauthorized { mensaje } => ApiErrorBody {
+                success: false,
                 codigo: "UNAUTHORIZED".to_string(),
+                message: mensaje.clone(),
                 mensaje: mensaje.clone(),
                 detalles: None,
             },
             Self::Forbidden { mensaje } => ApiErrorBody {
+                success: false,
                 codigo: "FORBIDDEN".to_string(),
+                message: mensaje.clone(),
                 mensaje: mensaje.clone(),
                 detalles: None,
             },
             Self::NotFound { mensaje } => ApiErrorBody {
+                success: false,
                 codigo: "NOT_FOUND".to_string(),
+                message: mensaje.clone(),
                 mensaje: mensaje.clone(),
                 detalles: None,
             },
             Self::Conflict { mensaje } => ApiErrorBody {
+                success: false,
                 codigo: "CONFLICT".to_string(),
+                message: mensaje.clone(),
                 mensaje: mensaje.clone(),
                 detalles: None,
             },
             Self::Validation { mensaje, detalles } => ApiErrorBody {
+                success: false,
                 codigo: "VALIDATION_ERROR".to_string(),
+                message: mensaje.clone(),
                 mensaje: mensaje.clone(),
                 detalles: detalles.clone(),
             },
             Self::TooManyRequests { mensaje } => ApiErrorBody {
+                success: false,
                 codigo: "RATE_LIMIT_EXCEEDED".to_string(),
+                message: mensaje.clone(),
                 mensaje: mensaje.clone(),
                 detalles: None,
             },
             Self::Internal { .. } => ApiErrorBody {
+                success: false,
                 codigo: "INTERNAL_ERROR".to_string(),
+                message: "Error interno del servidor".to_string(),
                 mensaje: "Error interno del servidor".to_string(),
                 detalles: None,
             },
@@ -269,6 +343,28 @@ mod tests {
         let db_err = sea_orm::DbErr::Custom("UNIQUE constraint failed: users.email".to_string());
         let api_err = ApiError::from(db_err);
         assert_eq!(api_err.status_code(), StatusCode::CONFLICT);
-        assert_eq!(api_err.to_body().codigo, "CONFLICT");
+        let body = api_err.to_body();
+        assert!(!body.success);
+        assert_eq!(body.codigo, "CONFLICT");
+        assert_eq!(body.message, body.mensaje);
+    }
+
+    #[tokio::test]
+    async fn ok_and_created_wrap_with_success_and_message() {
+        let Json(res) = ok("hola").unwrap();
+        assert!(res.success);
+        assert_eq!(res.message, "OK");
+        assert_eq!(res.data, "hola");
+
+        let Json(res_msg) = ok_msg(42, "Consulta exitosa").unwrap();
+        assert!(res_msg.success);
+        assert_eq!(res_msg.message, "Consulta exitosa");
+        assert_eq!(res_msg.data, 42);
+
+        let (status, Json(res_created)) = created_msg("nuevo", "Recurso creado").unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(res_created.success);
+        assert_eq!(res_created.message, "Recurso creado");
+        assert_eq!(res_created.data, "nuevo");
     }
 }

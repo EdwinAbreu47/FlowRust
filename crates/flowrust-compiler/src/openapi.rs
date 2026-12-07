@@ -43,11 +43,13 @@ pub fn generate_openapi_json(program: &Program, title: &str, version: &str) -> S
         r#"    "ApiError": {
       "type": "object",
       "properties": {
+        "success": { "type": "boolean" },
         "codigo": { "type": "string" },
+        "message": { "type": "string" },
         "mensaje": { "type": "string" },
         "detalles": { "type": "object" }
       },
-      "required": ["codigo", "mensaje"]
+      "required": ["success", "codigo", "message", "mensaje"]
     }"#
         .to_string(),
     );

@@ -26,6 +26,11 @@ pub enum Item {
     Use(String),
     Entity(EntityDecl),
     Struct(StructDecl),
+    TypeAlias {
+        name: String,
+        generics: Vec<String>,
+        ty: Spanned<TypeExpr>,
+    },
     Enum(EnumDecl),
     Interface(InterfaceDecl),
     Impl(ImplDecl),
@@ -102,6 +107,7 @@ pub struct EntityDecl {
 pub struct StructDecl {
     pub attrs: Vec<Spanned<Attribute>>,
     pub name: String,
+    pub generics: Vec<String>,
     pub fields: Vec<Spanned<FieldDecl>>,
 }
 
@@ -140,6 +146,7 @@ pub struct FnSig {
     pub attrs: Vec<Spanned<Attribute>>,
     pub is_async: bool,
     pub name: String,
+    pub generics: Vec<String>,
     pub params: Vec<Spanned<Param>>,
     pub return_type: Option<Spanned<TypeExpr>>,
 }

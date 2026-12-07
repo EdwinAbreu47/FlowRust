@@ -595,7 +595,7 @@ checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "flowrust-cli"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "clap",
  "flowrust-compiler",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "flowrust-compiler"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "serde_json",
  "thiserror",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "flowrust-lsp"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "flowrust-compiler",
  "serde_json",
@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "flowrust-runtime"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "tasks-api-example"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "axum",
  "flowrust-runtime",

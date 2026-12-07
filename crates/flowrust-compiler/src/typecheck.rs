@@ -39,6 +39,7 @@ pub fn check_program(program: &Program) -> Result<(), Vec<TypeDiagnostic>> {
                 Some(e.name.clone())
             }
             Item::Struct(s) => Some(s.name.clone()),
+            Item::TypeAlias { name, .. } => Some(name.clone()),
             Item::Enum(e) => Some(e.name.clone()),
             Item::Interface(i) => Some(i.name.clone()),
             Item::Validator(v) => Some(v.name.clone()),

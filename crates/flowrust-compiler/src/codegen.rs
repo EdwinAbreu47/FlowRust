@@ -481,6 +481,12 @@ impl Codegen {
             Item::Import(_) | Item::Use(_) | Item::Test(_) => Ok(()),
             Item::Entity(e) => self.emit_entity(e),
             Item::Struct(s) => self.emit_struct(s),
+            Item::TypeAlias { name, generics, ty } => {
+                let g = format_generic_params(generics);
+                let rust_ty = self.emit_type(&ty.node);
+                self.line(&format!("pub type {name}{g} = {rust_ty};"));
+                Ok(())
+            }
             Item::Enum(e) => self.emit_enum(e),
             Item::Interface(i) => self.emit_interface(i),
             Item::Impl(imp) => self.emit_impl(imp),
@@ -1054,7 +1060,8 @@ impl Codegen {
         } else {
             self.line("#[derive(Debug, Clone, Serialize, Deserialize)]");
         }
-        self.line(&format!("pub struct {} {{", s.name));
+        let g = format_generic_params(&s.generics);
+        self.line(&format!("pub struct {}{g} {{", s.name));
         self.indent += 1;
         for field in &s.fields {
             let ty = self.emit_type(&field.node.ty.node);
@@ -1067,7 +1074,7 @@ impl Codegen {
             && let Some(checks) = self.declarative_validators.get(&s.name).cloned()
         {
             self.out.push('\n');
-            self.line(&format!("impl Validatable for {} {{", s.name));
+            self.line(&format!("impl{g} Validatable for {}{g} {{", s.name));
             self.indent += 1;
             self.line("fn validate(&self) -> Result<(), ApiError> {");
             self.indent += 1;
@@ -1278,7 +1285,8 @@ impl Codegen {
             Some(ty) => format!(" -> {}", self.emit_type(&ty.node)),
             None => String::new(),
         };
-        format!("{vis}{async_kw}fn {}({params}){ret}", sig.name)
+        let g = format_generic_params(&sig.generics);
+        format!("{vis}{async_kw}fn {}{g}({params}){ret}", sig.name)
     }
 
     fn emit_param(&self, param: &Param) -> String {
@@ -2620,6 +2628,37 @@ entity MyappEmpresa {
         assert!(mysql_rust.contains("impl sea_orm::FromQueryResult for Model"));
         assert!(mysql_rust.contains("Column::Rnc"));
         assert!(!mysql_rust.contains("DeriveEntityModel"));
+    }
+
+    #[test]
+    fn custom_generic_api_result_type_alias_and_struct_codegen() {
+        let src = r#"
+struct MiEnvelope[T] {
+    ok: bool
+    msg: string
+    payload: T
+}
+
+type MiResult[T] = Result[Json[MiEnvelope[T]], ApiError]
+
+fn mi_ok[T](payload: T, msg: string): MiResult[T] {
+    return Ok(Json(MiEnvelope { ok: true, msg: msg, payload: payload }))
+}
+"#;
+        let program = crate::parse_source(src).unwrap();
+        crate::typecheck::check_program(&program).unwrap();
+        let rust = super::generate_rust(&program).unwrap();
+        assert!(rust.contains("pub struct MiEnvelope<T>"));
+        assert!(rust.contains("pub type MiResult<T> = Result<Json<MiEnvelope<T>>, ApiError>;"));
+        assert!(rust.contains("fn mi_ok<T>(payload: T, msg: String) -> MiResult<T>"));
+    }
+}
+
+fn format_generic_params(generics: &[String]) -> String {
+    if generics.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", generics.join(", "))
     }
 }
 

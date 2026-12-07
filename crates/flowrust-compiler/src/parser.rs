@@ -222,6 +222,22 @@ impl Parser {
                 let span = start_span.merge(self.tokens[self.pos.saturating_sub(1)].span);
                 Ok(Spanned::new(Item::Struct(decl), span))
             }
+            TokenKind::Type => {
+                if !attrs.is_empty() {
+                    return Err(self.error_here("Los alias 'type' no aceptan atributos aquí"));
+                }
+                self.advance();
+                let (name, _) = self.expect_ident("Se esperaba nombre de alias de tipo")?;
+                let generics = self.parse_generic_params()?;
+                self.expect(TokenKind::Eq, "Se esperaba '=' en alias de tipo")?;
+                let ty = self.parse_type()?;
+                let end_span = ty.span;
+                self.eat_stmt_end()?;
+                Ok(Spanned::new(
+                    Item::TypeAlias { name, generics, ty },
+                    start_span.merge(end_span),
+                ))
+            }
             TokenKind::Interface => {
                 let decl = self.parse_interface(attrs)?;
                 let span = start_span.merge(self.tokens[self.pos.saturating_sub(1)].span);
@@ -329,13 +345,34 @@ impl Parser {
         })
     }
 
+    fn parse_generic_params(&mut self) -> Result<Vec<String>, CompileError> {
+        if !matches!(self.peek_kind(), TokenKind::LBracket) {
+            return Ok(Vec::new());
+        }
+        self.advance(); // [
+        let mut generics = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+            let (param, _) = self.expect_ident("Se esperaba nombre de parámetro genérico")?;
+            generics.push(param);
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(TokenKind::RBracket, "Se esperaba ']' cerrando genéricos")?;
+        Ok(generics)
+    }
+
     fn parse_struct(&mut self, attrs: Vec<Spanned<Attribute>>) -> Result<StructDecl, CompileError> {
         self.advance(); // struct
         let (name, _) = self.expect_ident("Se esperaba nombre de struct")?;
+        let generics = self.parse_generic_params()?;
         let fields = self.parse_field_list()?;
         Ok(StructDecl {
             attrs,
             name,
+            generics,
             fields,
         })
     }
@@ -509,6 +546,7 @@ impl Parser {
 
         self.expect(TokenKind::Fn, "Se esperaba 'fn'")?;
         let (name, _) = self.expect_ident("Se esperaba nombre de función")?;
+        let generics = self.parse_generic_params()?;
         self.expect(TokenKind::LParen, "Se esperaba '(' en parámetros de función")?;
 
         let mut params = Vec::new();
@@ -533,6 +571,7 @@ impl Parser {
             attrs,
             is_async,
             name,
+            generics,
             params,
             return_type,
         })
