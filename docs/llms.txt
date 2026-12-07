@@ -1,4 +1,4 @@
-# FlowRust (v0.1.12)
+# FlowRust (v0.1.13)
 
 > Lenguaje y framework web expresivo con sintaxis de bloques `{ }` sin `;` obligatorio que transpila a Rust nativo sobre Axum, SeaORM, Tokio, Mediator, FluentValidation, JWT y Argon2.
 
@@ -27,7 +27,7 @@
 - `mediator.rs`: `Command`, `Query`, `CommandHandler`, `QueryHandler` y `Mediator` (`send` / `query`).
 - `security.rs`: `JwtConfig`, `Claims`, `issue_token`, `verify_token`, extractor `AuthUser`, `require_role`, `require_any_role`, `hash_password` y `verify_password` (Argon2id).
 - `config.rs`: `AppConfig::from_env()` / `from_env_or_dev()` con carga automática de `.env`, incluyendo `REDIS_URL` y `REALTIME_CHANNEL`.
-- `middleware.rs`: `RateLimiter`, `rate_limit_middleware` (`429`), `build_cors_layer`.
+- `middleware.rs`: `RateLimiter`, `rate_limit_middleware` (`429`), `build_cors_layer` (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `allow_headers(Any)` y soporte `"*"`).
 - `db.rs` & `pagination.rs`: `run_in_tx` (transacciones con rollback automático), `Migrator` (`_flowrust_migrations`), `PageQuery`, `Page<T>`, `paginate_select`.
 - `observability.rs` & `openapi.rs`: `request_logging_middleware`, `health_router` (`/health/live`, `/health/ready`) y `openapi_router` (`/openapi.json`, `/docs` con Scalar UI, `/swagger` con Swagger UI).
 - `jobs.rs`, `cron.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `DatabaseJobStore` (`_flowrust_jobs` con reintentos), `spawn_cron_task` / `cron_matches` (`@cron`), `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`, `RealtimeBackend` y `RedisRealtimeBackend` (`--features redis-pubsub` + `start_listener()`).

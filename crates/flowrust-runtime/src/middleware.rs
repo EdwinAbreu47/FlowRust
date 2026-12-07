@@ -11,7 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use tokio::sync::Mutex;
-use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 use crate::error::ApiError;
 
@@ -78,18 +78,25 @@ pub async fn rate_limit_middleware(
 
 /// Construye un `CorsLayer` seguro a partir de una lista explícita de orígenes permitidos.
 pub fn build_cors_layer(origins: &[String]) -> CorsLayer {
+    let layer = CorsLayer::new()
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers(Any);
+
+    if origins.iter().any(|o| o.trim() == "*") {
+        return layer.allow_origin(AllowOrigin::any());
+    }
+
     let parsed: Vec<HeaderValue> = origins
         .iter()
         .filter_map(|o| HeaderValue::from_str(o).ok())
         .collect();
-
-    let layer = CorsLayer::new().allow_methods([
-        Method::GET,
-        Method::POST,
-        Method::PATCH,
-        Method::DELETE,
-        Method::OPTIONS,
-    ]);
 
     if parsed.is_empty() {
         layer
@@ -137,5 +144,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res_limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn cors_layer_handles_preflight_with_put_and_headers() {
+        let cors = build_cors_layer(&["http://localhost:8100".to_string()]);
+        let app = Router::new().route("/login", get(ok_handler)).layer(cors);
+
+        let req = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/login")
+            .header("Origin", "http://localhost:8100")
+            .header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Headers", "content-type, authorization")
+            .body(Body::empty())
+            .unwrap();
+
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get("access-control-allow-origin").unwrap(),
+            "http://localhost:8100"
+        );
+        assert!(res.headers().contains_key("access-control-allow-headers"));
     }
 }
