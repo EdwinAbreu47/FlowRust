@@ -1037,7 +1037,7 @@ fn run_migrate_rollback(path: &Path, explicit_url: Option<&str>, steps_count: us
         match flowrust_runtime::db::Migrator::rollback(&db, &steps, steps_count).await {
             Ok(reverted) => println!("Rollback completado ({} paso(s)).", reverted.len()),
             Err(err) => {
-                eprintln!("Error revirtiendo migraciones: {err}");
+                eprintln!("Error revirtiendo migraciones: {err:?}");
                 process::exit(1);
             }
         }
@@ -1319,7 +1319,7 @@ fn run_migrate(path: &Path, explicit_url: Option<&str>, is_up: bool) {
                     }
                 }
                 Err(err) => {
-                    eprintln!("Error aplicando migraciones: {err}");
+                    eprintln!("Error aplicando migraciones: {err:?}");
                     process::exit(1);
                 }
             }

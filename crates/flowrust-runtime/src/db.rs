@@ -138,7 +138,9 @@ impl Migrator {
 
             run_in_tx(db, |tx| {
                 Box::pin(async move {
-                    tx.execute(Statement::from_string(backend, up_sql)).await?;
+                    for stmt in up_sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                        tx.execute(Statement::from_string(backend, stmt.to_string())).await?;
+                    }
                     let elapsed_ms = started.elapsed().as_millis() as i64;
                     let insert_sql = if backend == sea_orm::DbBackend::MySql {
                         "INSERT INTO _flowrust_migrations (id, applied_at, checksum, execution_ms) VALUES (?, ?, ?, ?)"
