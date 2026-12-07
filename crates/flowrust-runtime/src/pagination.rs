@@ -16,7 +16,7 @@ impl PageQuery {
     }
 
     pub fn limit(&self) -> u64 {
-        self.per_page.unwrap_or(20).clamp(1, 100)
+        self.per_page.unwrap_or(20).clamp(1, 200)
     }
 
     pub fn offset(&self) -> u64 {
@@ -96,7 +96,7 @@ mod tests {
             per_page: Some(500),
         };
         assert_eq!(q.page_num(), 1);
-        assert_eq!(q.limit(), 100);
+        assert_eq!(q.limit(), 200);
         assert_eq!(q.offset(), 0);
 
         let p = Page::new(vec!["a", "b"], 25, 2, 10);
