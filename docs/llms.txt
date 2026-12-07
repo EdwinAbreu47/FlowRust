@@ -39,7 +39,8 @@
 - `run [PATH] [--watch]` y `dev [PATH]`: Ejecuta desde la raíz del proyecto (para `.env` y SQLite); con `dev` / `--watch` recarga automáticamente al guardar cambios en `.fr`.
 - `fmt [PATH] [--check]`: Formatea y reorganiza `import`s.
 - `test [PATH]`: Compila y ejecuta bloques `test "..." { ... }`.
-- `migrate status|sql|up|down`: Gestiona migraciones SeaORM.
+- `make model|controller|service|repository|crud <Nombre>` (y aliases `make:*`): Genera archivos `.fr` en `src/` (incluyendo DTOs, validadores FluentValidation, endpoints CRUD y pruebas básicas) y actualiza `src/main.fr`.
+- `migrate status|sql|up|down|create|diff|history|rollback|fresh`: Gestiona migraciones SeaORM, historial y rollbacks.
 - `db seed [PATH] [--database-url ...]`: Ejecuta funciones `@seeder` para poblar datos iniciales.
 - `db pull [--database-url ...] [--out src/entities/models.fr] [--tables ...]`: Introspección de PostgreSQL, MySQL o SQLite para generar entidades `.fr` desde una base de datos existente.
 - `dockerize`: Genera `Dockerfile` multi-stage y `.dockerignore`.

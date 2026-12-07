@@ -1816,41 +1816,116 @@ pub fn generate_migration_sql(program: &Program) -> String {
 }
 
 /// Genera pasos de migración `(id, up_sql, down_sql)` desde las entidades del AST.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbDialect {
+    Sqlite,
+    Postgres,
+    Mysql,
+}
+
 pub fn generate_migration_steps(program: &Program) -> Vec<(String, String, String)> {
+    generate_migration_steps_for_dialect(program, DbDialect::Sqlite)
+}
+
+pub fn column_sql_definition(f: &FieldDecl, dialect: DbDialect) -> String {
+    let is_pk = has_attr(&f.attrs, "primary_key");
+    let is_unique = has_attr(&f.attrs, "unique");
+    let auto_inc = is_pk
+        && f.attrs
+            .iter()
+            .find(|a| a.node.name == "primary_key")
+            .and_then(|a| find_named_bool_arg(&a.node, "auto_increment"))
+            != Some(false);
+
+    if auto_inc {
+        return match dialect {
+            DbDialect::Sqlite => format!("{} INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL", f.name),
+            DbDialect::Postgres => format!("{} BIGSERIAL PRIMARY KEY NOT NULL", f.name),
+            DbDialect::Mysql => format!("{} BIGINT AUTO_INCREMENT PRIMARY KEY NOT NULL", f.name),
+        };
+    }
+
+    let base_sql = sql_type_for(&f.ty.node);
+    let col_sql = if base_sql == "TEXT" && (is_pk || is_unique) {
+        "VARCHAR(255)"
+    } else {
+        base_sql
+    };
+    let mut col_def = format!("{} {col_sql}", f.name);
+    if is_pk {
+        col_def.push_str(" PRIMARY KEY");
+    }
+    if is_unique {
+        col_def.push_str(" UNIQUE");
+    }
+    if !is_option_type(&f.ty.node) && !has_attr(&f.attrs, "nullable") {
+        col_def.push_str(" NOT NULL");
+    }
+    col_def
+}
+
+pub fn generate_migration_steps_for_dialect(
+    program: &Program,
+    dialect: DbDialect,
+) -> Vec<(String, String, String)> {
+    let mut entity_tables: BTreeMap<String, String> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Entity(e) = &item.node {
+            let tbl = find_string_attr(&e.attrs, "table").unwrap_or_else(|| to_snake_case(&e.name));
+            entity_tables.insert(e.name.clone(), tbl);
+        }
+    }
+
     let mut steps = Vec::new();
     let mut idx = 1usize;
     for item in &program.items {
         if let Item::Entity(e) = &item.node {
-            let table = find_string_attr(&e.attrs, "table")
+            let table = entity_tables
+                .get(&e.name)
+                .cloned()
                 .unwrap_or_else(|| to_snake_case(&e.name));
             let mut defs = Vec::new();
+            let mut fks = Vec::new();
+            let mut indexes = Vec::new();
+
             for f in &e.fields {
-                if has_attr(&f.node.attrs, "has_many") || has_attr(&f.node.attrs, "belongs_to") {
+                if has_attr(&f.node.attrs, "belongs_to") {
+                    if let (Some(target_ent), Some(from_col), Some(to_col)) = (
+                        find_named_string_attr(&f.node.attrs, "belongs_to", "entity"),
+                        find_named_string_attr(&f.node.attrs, "belongs_to", "from"),
+                        find_named_string_attr(&f.node.attrs, "belongs_to", "to"),
+                    ) {
+                        let target_tbl = entity_tables
+                            .get(&target_ent)
+                            .cloned()
+                            .unwrap_or_else(|| to_snake_case(&target_ent));
+                        fks.push(format!(
+                            "    FOREIGN KEY ({from_col}) REFERENCES {target_tbl}({to_col})"
+                        ));
+                    }
                     continue;
                 }
-                let is_pk = has_attr(&f.node.attrs, "primary_key");
-                let is_unique = has_attr(&f.node.attrs, "unique");
-                let base_sql = sql_type_for(&f.node.ty.node);
-                let col_sql = if base_sql == "TEXT" && (is_pk || is_unique) {
-                    "VARCHAR(255)"
-                } else {
-                    base_sql
-                };
-                let mut col_def = format!("    {} {}", f.node.name, col_sql);
-                if is_pk {
-                    col_def.push_str(" PRIMARY KEY");
+                if has_attr(&f.node.attrs, "has_many") {
+                    continue;
                 }
-                if is_unique {
-                    col_def.push_str(" UNIQUE");
+                defs.push(format!("    {}", column_sql_definition(&f.node, dialect)));
+                if has_attr(&f.node.attrs, "index") {
+                    indexes.push(f.node.name.clone());
                 }
-                if !is_option_type(&f.node.ty.node) && !has_attr(&f.node.attrs, "nullable") {
-                    col_def.push_str(" NOT NULL");
-                }
-                defs.push(col_def);
             }
+            defs.extend(fks);
+
             let id = format!("{idx:03}_create_{table}");
-            let up_sql = format!("CREATE TABLE IF NOT EXISTS {table} (\n{}\n)", defs.join(",\n"));
-            let down_sql = format!("DROP TABLE IF EXISTS {table}");
+            let mut up_sql = format!("CREATE TABLE IF NOT EXISTS {table} (\n{}\n)", defs.join(",\n"));
+            let mut down_stmts = Vec::new();
+            for col in &indexes {
+                up_sql.push_str(&format!(
+                    ";\nCREATE INDEX IF NOT EXISTS idx_{table}_{col} ON {table} ({col})"
+                ));
+                down_stmts.push(format!("DROP INDEX IF EXISTS idx_{table}_{col}"));
+            }
+            down_stmts.push(format!("DROP TABLE IF EXISTS {table}"));
+            let down_sql = down_stmts.join(";\n");
             steps.push((id, up_sql, down_sql));
             idx += 1;
         }

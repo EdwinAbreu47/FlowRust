@@ -34,16 +34,69 @@ pub struct MigrationStep {
     pub down_sql: String,
 }
 
+/// Registro de una migración aplicada en `_flowrust_migrations`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationRecord {
+    pub id: String,
+    pub applied_at: String,
+    pub checksum: String,
+    pub execution_ms: i64,
+}
+
+/// Calcula un checksum determinista (FNV-1a 64-bit hex) para detectar cambios en el SQL.
+pub fn compute_checksum(sql: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in sql.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// Gestor de migraciones incrementales con tabla de historial `_flowrust_migrations`.
 pub struct Migrator;
 
 impl Migrator {
     pub async fn ensure_history_table(db: &DatabaseConnection) -> Result<(), ApiError> {
         let backend = db.get_database_backend();
-        let sql = "CREATE TABLE IF NOT EXISTS _flowrust_migrations (id VARCHAR(191) PRIMARY KEY NOT NULL, applied_at VARCHAR(64) NOT NULL)";
+        let sql = "CREATE TABLE IF NOT EXISTS _flowrust_migrations (id VARCHAR(191) PRIMARY KEY NOT NULL, applied_at VARCHAR(64) NOT NULL, checksum VARCHAR(64) NOT NULL DEFAULT '', execution_ms BIGINT NOT NULL DEFAULT 0)";
         db.execute(Statement::from_string(backend, sql.to_string()))
             .await?;
+        for alter in [
+            "ALTER TABLE _flowrust_migrations ADD COLUMN checksum VARCHAR(64) NOT NULL DEFAULT ''",
+            "ALTER TABLE _flowrust_migrations ADD COLUMN execution_ms BIGINT NOT NULL DEFAULT 0",
+        ] {
+            let _ = db
+                .execute(Statement::from_string(backend, alter.to_string()))
+                .await;
+        }
         Ok(())
+    }
+
+    pub async fn history(db: &DatabaseConnection) -> Result<Vec<MigrationRecord>, ApiError> {
+        Self::ensure_history_table(db).await?;
+        let backend = db.get_database_backend();
+        let rows = db
+            .query_all(Statement::from_string(
+                backend,
+                "SELECT id, applied_at, checksum, execution_ms FROM _flowrust_migrations ORDER BY id ASC".to_string(),
+            ))
+            .await?;
+
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("", "id")?;
+            let applied_at: String = row.try_get("", "applied_at")?;
+            let checksum: String = row.try_get("", "checksum").unwrap_or_default();
+            let execution_ms: i64 = row.try_get("", "execution_ms").unwrap_or(0);
+            records.push(MigrationRecord {
+                id,
+                applied_at,
+                checksum,
+                execution_ms,
+            });
+        }
+        Ok(records)
     }
 
     pub async fn applied_migrations(db: &DatabaseConnection) -> Result<Vec<String>, ApiError> {
@@ -80,19 +133,27 @@ impl Migrator {
             let now = Utc::now().to_rfc3339();
             let id_clone = step.id.clone();
             let up_sql = step.up_sql.clone();
+            let checksum = compute_checksum(&up_sql);
+            let started = std::time::Instant::now();
 
             run_in_tx(db, |tx| {
                 Box::pin(async move {
                     tx.execute(Statement::from_string(backend, up_sql)).await?;
+                    let elapsed_ms = started.elapsed().as_millis() as i64;
                     let insert_sql = if backend == sea_orm::DbBackend::MySql {
-                        "INSERT INTO _flowrust_migrations (id, applied_at) VALUES (?, ?)"
+                        "INSERT INTO _flowrust_migrations (id, applied_at, checksum, execution_ms) VALUES (?, ?, ?, ?)"
                     } else {
-                        "INSERT INTO _flowrust_migrations (id, applied_at) VALUES ($1, $2)"
+                        "INSERT INTO _flowrust_migrations (id, applied_at, checksum, execution_ms) VALUES ($1, $2, $3, $4)"
                     };
                     tx.execute(Statement::from_sql_and_values(
                         backend,
                         insert_sql,
-                        [id_clone.into(), now.into()],
+                        [
+                            id_clone.into(),
+                            now.into(),
+                            checksum.into(),
+                            elapsed_ms.into(),
+                        ],
                     ))
                     .await?;
                     Ok(())
@@ -146,6 +207,32 @@ impl Migrator {
         .await?;
 
         Ok(Some(last_id))
+    }
+
+    /// Revierte las últimas `count` migraciones aplicadas en orden inverso.
+    pub async fn rollback(
+        db: &DatabaseConnection,
+        steps: &[MigrationStep],
+        count: usize,
+    ) -> Result<Vec<String>, ApiError> {
+        let mut reverted = Vec::new();
+        for _ in 0..count {
+            match Self::migrate_down(db, steps).await? {
+                Some(id) => reverted.push(id),
+                None => break,
+            }
+        }
+        Ok(reverted)
+    }
+
+    /// Revierte todas las migraciones aplicadas y vuelve a ejecutar `migrate_up` desde cero.
+    pub async fn fresh(
+        db: &DatabaseConnection,
+        steps: &[MigrationStep],
+    ) -> Result<Vec<String>, ApiError> {
+        let applied = Self::applied_migrations(db).await?;
+        let _ = Self::rollback(db, steps, applied.len()).await?;
+        Self::migrate_up(db, steps).await
     }
 }
 

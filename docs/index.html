@@ -525,12 +525,42 @@ flowrust dev src/main.fr
 flowrust fmt src/main.fr
 flowrust check src/main.fr
 flowrust test src/main.fr
+flowrust make crud Producto
 flowrust migrate up src/main.fr
+flowrust migrate history src/main.fr
 flowrust db pull --database-url postgres://user:pass@localhost:5432/erp_db
 flowrust db seed src/main.fr
 flowrust build src/main.fr
 flowrust dockerize .
 flowrust docs</pre>
+      </div>
+    </section>
+
+    <section id="scaffolding" class="section">
+      <h2 class="section-title">Scaffolding &amp; Migraciones Avanzadas</h2>
+      <p class="section-sub">
+        Genera módulos completos en <code>src/</code> y gestiona el historial y rollback de migraciones desde el CLI.
+      </p>
+      <div class="code-card">
+        <div class="code-header">
+          <span>Generadores (<code>make</code> y aliases <code>make:*</code>)</span>
+          <div class="code-header-right">
+            <span>flowrust-cli</span>
+          </div>
+        </div>
+        <pre># Generar piezas individuales o un CRUD completo (modelo, DTOs, validator, repo, service, controller, routes y test)
+flowrust make model Producto       # alias: flowrust make:model Producto
+flowrust make controller Producto  # alias: flowrust make:controller Producto
+flowrust make service Producto     # alias: flowrust make:service Producto
+flowrust make repository Producto  # alias: flowrust make:repository Producto
+flowrust make crud Producto        # alias: flowrust make:crud Producto
+
+# Migraciones: crear, diff, historial, rollback y fresh
+flowrust migrate create add_stock_to_productos
+flowrust migrate diff src/main.fr
+flowrust migrate history src/main.fr
+flowrust migrate rollback src/main.fr --steps 1
+flowrust migrate fresh src/main.fr</pre>
       </div>
     </section>
 

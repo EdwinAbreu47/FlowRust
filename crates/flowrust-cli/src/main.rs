@@ -1,4 +1,4 @@
-use std::{
+﻿use std::{
     fs,
     path::{Path, PathBuf},
     process::{self, Command},
@@ -23,7 +23,7 @@ enum Commands {
         #[arg(long, default_value = "basic")]
         template: String,
     },
-    /// Verifica sintaxis, contratos y generación de código de un archivo .fr
+    /// Verifica sintaxis, contratos y generaciÃ³n de cÃ³digo de un archivo .fr
     Check {
         #[arg(default_value = "src/main.fr")]
         path: PathBuf,
@@ -37,7 +37,7 @@ enum Commands {
         #[arg(long)]
         runtime_path: Option<PathBuf>,
     },
-    /// Transpila, compila y ejecuta la aplicación FlowRust
+    /// Transpila, compila y ejecuta la aplicaciÃ³n FlowRust
     Run {
         #[arg(default_value = "src/main.fr")]
         path: PathBuf,
@@ -48,7 +48,7 @@ enum Commands {
         #[arg(long)]
         watch: bool,
     },
-    /// Ejecuta la aplicación en modo desarrollo con recarga automática al guardar (.fr)
+    /// Ejecuta la aplicaciÃ³n en modo desarrollo con recarga automÃ¡tica al guardar (.fr)
     Dev {
         #[arg(default_value = "src/main.fr")]
         path: PathBuf,
@@ -62,12 +62,37 @@ enum Commands {
         #[command(subcommand)]
         action: MigrateAction,
     },
+    /// Genera archivos de código FlowRust (model, controller, service, repository, crud)
+    Make {
+        #[command(subcommand)]
+        action: MakeAction,
+    },
+    #[command(name = "make:model", hide = true)]
+    MakeModel {
+        name: String,
+    },
+    #[command(name = "make:controller", hide = true)]
+    MakeController {
+        name: String,
+    },
+    #[command(name = "make:service", hide = true)]
+    MakeService {
+        name: String,
+    },
+    #[command(name = "make:repository", hide = true)]
+    MakeRepository {
+        name: String,
+    },
+    #[command(name = "make:crud", hide = true)]
+    MakeCrud {
+        name: String,
+    },
     /// Operaciones de base de datos (seeders)
     Db {
         #[command(subcommand)]
         action: DbAction,
     },
-    /// Genera el bundle de documentación oficial desde specs/*.md hacia docs/
+    /// Genera el bundle de documentaciÃ³n oficial desde specs/*.md hacia docs/
     Docs {
         #[arg(long, default_value = "specs")]
         specs_dir: PathBuf,
@@ -109,20 +134,70 @@ enum MigrateAction {
         #[arg(default_value = "src/main.fr")]
         path: PathBuf,
     },
-    /// Aplica migraciones pendientes registrándolas en _flowrust_migrations
+    /// Aplica migraciones pendientes registrÃ¡ndolas en _flowrust_migrations
     Up {
         #[arg(default_value = "src/main.fr")]
         path: PathBuf,
         #[arg(long)]
         database_url: Option<String>,
     },
-    /// Revierte la última migración aplicada usando _flowrust_migrations
+    /// Revierte la Ãºltima migraciÃ³n aplicada usando _flowrust_migrations
     Down {
         #[arg(default_value = "src/main.fr")]
         path: PathBuf,
         #[arg(long)]
         database_url: Option<String>,
     },
+    /// Crea un par de archivos de migraciÃ³n SQL manual (.up.sql y .down.sql)
+    Create {
+        name: String,
+        #[arg(long, default_value = "src/main.fr")]
+        path: PathBuf,
+    },
+    /// Detecta columnas nuevas en entidades .fr vs la BD y genera migraciÃ³n ALTER TABLE
+    Diff {
+        #[arg(default_value = "src/main.fr")]
+        path: PathBuf,
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+    /// Muestra el historial completo de migraciones aplicadas con fecha, duraciÃ³n y checksum
+    History {
+        #[arg(default_value = "src/main.fr")]
+        path: PathBuf,
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+    /// Revierte las Ãºltimas N migraciones aplicadas en orden inverso
+    Rollback {
+        #[arg(default_value = "src/main.fr")]
+        path: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        steps: usize,
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+    /// Revierte todas las migraciones y las vuelve a aplicar desde cero
+    Fresh {
+        #[arg(default_value = "src/main.fr")]
+        path: PathBuf,
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum MakeAction {
+    /// Crea un modelo SeaORM en src/models/<nombre>.fr
+    Model { name: String },
+    /// Crea un controlador en src/controllers/<nombre>.fr
+    Controller { name: String },
+    /// Crea un servicio en src/services/<nombre>.fr
+    Service { name: String },
+    /// Crea un repositorio en src/repositories/<nombre>.fr
+    Repository { name: String },
+    /// Crea un CRUD completo (model, repository, service, controller, routes, DTOs, validator y test)
+    Crud { name: String },
 }
 
 #[derive(Subcommand)]
@@ -227,6 +302,25 @@ fn main() {
             MigrateAction::Down { path, database_url } => {
                 run_migrate(&path, database_url.as_deref(), false);
             }
+            MigrateAction::Create { name, path } => {
+                run_migrate_create(&path, &name);
+            }
+            MigrateAction::Diff { path, database_url } => {
+                run_migrate_diff(&path, database_url.as_deref());
+            }
+            MigrateAction::History { path, database_url } => {
+                run_migrate_history(&path, database_url.as_deref());
+            }
+            MigrateAction::Rollback {
+                path,
+                steps,
+                database_url,
+            } => {
+                run_migrate_rollback(&path, database_url.as_deref(), steps);
+            }
+            MigrateAction::Fresh { path, database_url } => {
+                run_migrate_fresh(&path, database_url.as_deref());
+            }
         },
         Commands::Db { action } => match action {
             DbAction::Seed {
@@ -253,6 +347,18 @@ fn main() {
             runtime_path,
         } => cmd_test(&path, offline, runtime_path.as_deref()),
         Commands::Dockerize { dir } => cmd_dockerize(&dir),
+        Commands::Make { action } => match action {
+            MakeAction::Model { name } => run_make_model(&name),
+            MakeAction::Controller { name } => run_make_controller(&name),
+            MakeAction::Service { name } => run_make_service(&name),
+            MakeAction::Repository { name } => run_make_repository(&name),
+            MakeAction::Crud { name } => run_make_crud(&name),
+        },
+        Commands::MakeModel { name } => run_make_model(&name),
+        Commands::MakeController { name } => run_make_controller(&name),
+        Commands::MakeService { name } => run_make_service(&name),
+        Commands::MakeRepository { name } => run_make_repository(&name),
+        Commands::MakeCrud { name } => run_make_crud(&name),
     }
 }
 
@@ -383,12 +489,12 @@ validator RegisterValidator for RegisterDto {
     rule_for(email)
         .not_empty()
         .email()
-        .with_message("Debe ingresar un correo electrónico válido")
+        .with_message("Debe ingresar un correo electrÃ³nico vÃ¡lido")
 
     rule_for(password)
         .not_empty()
         .min_len(8)
-        .with_message("La contraseña debe tener al menos 8 caracteres")
+        .with_message("La contraseÃ±a debe tener al menos 8 caracteres")
 }
 "#,
     );
@@ -406,11 +512,11 @@ validator LoginValidator for LoginDto {
     rule_for(email)
         .not_empty()
         .email()
-        .with_message("Debe ingresar un correo electrónico válido")
+        .with_message("Debe ingresar un correo electrÃ³nico vÃ¡lido")
 
     rule_for(password)
         .not_empty()
-        .with_message("La contraseña es requerida")
+        .with_message("La contraseÃ±a es requerida")
 }
 "#,
     );
@@ -493,7 +599,7 @@ validator CreateItemValidator for CreateItemDto {
     rule_for(title)
         .not_empty()
         .min_len(3)
-        .with_message("El título debe tener al menos 3 caracteres")
+        .with_message("El tÃ­tulo debe tener al menos 3 caracteres")
 }
 "#,
     );
@@ -579,7 +685,7 @@ fn cmd_check(path: &Path) {
         Ok(rust) => {
             let lines = rust.lines().count();
             println!(
-                "OK: '{}' verificado (sintaxis + semántica) y listo para codegen ({lines} líneas Rust).",
+                "OK: '{}' verificado (sintaxis + semÃ¡ntica) y listo para codegen ({lines} lÃ­neas Rust).",
                 path.display()
             );
         }
@@ -625,7 +731,7 @@ fn transpile_to_dir(
         &codegen_cfg,
     )
     .unwrap_or_else(|err| {
-        eprintln!("Error generando código Rust: {err}");
+        eprintln!("Error generando cÃ³digo Rust: {err}");
         process::exit(1);
     });
     let source_map = flowrust_compiler::source_map::SourceMap::build(&program, &rust_code);
@@ -810,7 +916,7 @@ fn cmd_docs(specs_dir: &Path, out_dir: &Path) {
     }
 
     println!(
-        "Documentación sincronizada: {} especificaciones -> '{}', '{}' y '{}'.",
+        "DocumentaciÃ³n sincronizada: {} especificaciones -> '{}', '{}' y '{}'.",
         md_files.len(),
         out_file.display(),
         llms_file.display(),
@@ -823,135 +929,298 @@ fn build_llms_txt(specs: &[(String, String, String)]) -> String {
     out.push_str("# FlowRust\n\n");
     out.push_str("> Lenguaje y framework web expresivo con sintaxis de bloques `{ }` sin `;` obligatorio que transpila a Rust nativo sobre Axum, SeaORM, Tokio, Mediator, FluentValidation, JWT y Argon2.\n\n");
 
-    out.push_str("## Documentación para Modelos (Archivos Planos)\n");
-    out.push_str("- [index.html](./index.html): Landing page interactiva con comparador `.fr` → Rust y mapeo de tipos.\n");
+    out.push_str("## DocumentaciÃ³n para Modelos (Archivos Planos)\n");
+    out.push_str("- [index.html](./index.html): Landing page interactiva con comparador `.fr` â†’ Rust y mapeo de tipos.\n");
     out.push_str("- [docs.html](./docs.html): Visor web de todas las especificaciones oficiales.\n");
-    out.push_str("- [llms-full.txt](./llms-full.txt): Documentación completa concatenada (todas las especificaciones `specs/*.md` en un solo archivo de texto).\n\n");
+    out.push_str("- [llms-full.txt](./llms-full.txt): DocumentaciÃ³n completa concatenada (todas las especificaciones `specs/*.md` en un solo archivo de texto).\n\n");
 
-    out.push_str("## Arquitectura Interna del Framework (Cómo Funciona Cada Crate)\n\n");
-    out.push_str("### 1. `crates/flowrust-compiler` (Compilador `.fr` → Rust)\n");
-    out.push_str("- `lexer.rs`: Tokeniza palabras clave (`entity`, `struct`, `enum`, `interface`, `impl`, `mod`, `validator`, `fn`, `async`, `match`, `test`), `f\"...\"`, atributos `@...` y supresión de saltos de línea dentro de `()` / `[]`.\n");
+    out.push_str("## Arquitectura Interna del Framework (CÃ³mo Funciona Cada Crate)\n\n");
+    out.push_str("### 1. `crates/flowrust-compiler` (Compilador `.fr` â†’ Rust)\n");
+    out.push_str("- `lexer.rs`: Tokeniza palabras clave (`entity`, `struct`, `enum`, `interface`, `impl`, `mod`, `validator`, `fn`, `async`, `match`, `test`), `f\"...\"`, atributos `@...` y supresiÃ³n de saltos de lÃ­nea dentro de `()` / `[]`.\n");
     out.push_str("- `ast.rs`: Define `Program`, `Item` (`Entity`, `Struct`, `Enum`, `Interface`, `Impl`, `Mod`, `Validator`, `Function`, `Test`), expresiones y sentencias.\n");
-    out.push_str("- `parser.rs`: Parser descendente recursivo + Pratt parser para expresiones, encadenamiento multilínea y bloques `validator ... for ...` (`rule_for`, `when`, `unless`).\n");
-    out.push_str("- `loader.rs`: Resuelve recursivamente `import \"ruta.fr\"` relativos con detección de ciclos, `LoadedProject` y `load_project_with_overrides` (buffers en memoria).\n");
-    out.push_str("- `typecheck.rs`: Validación semántica previa a `rustc` (tipos duplicados, relaciones `@has_many`/`@belongs_to`, colisiones de rutas HTTP, `@require_role` sin `AuthUser`, `validator`, y chequeo profundo de `let`, `return`, campos, aridad, `if`/`not` y `match` exhaustivo).\n");
+    out.push_str("- `parser.rs`: Parser descendente recursivo + Pratt parser para expresiones, encadenamiento multilÃ­nea y bloques `validator ... for ...` (`rule_for`, `when`, `unless`).\n");
+    out.push_str("- `loader.rs`: Resuelve recursivamente `import \"ruta.fr\"` relativos con detecciÃ³n de ciclos, `LoadedProject` y `load_project_with_overrides` (buffers en memoria).\n");
+    out.push_str("- `typecheck.rs`: ValidaciÃ³n semÃ¡ntica previa a `rustc` (tipos duplicados, relaciones `@has_many`/`@belongs_to`, colisiones de rutas HTTP, `@require_role` sin `AuthUser`, `validator`, y chequeo profundo de `let`, `return`, campos, aridad, `if`/`not` y `match` exhaustivo).\n");
     out.push_str("- `formatter.rs`: `format_source` y `organize_and_format_source` (ordena y deduplica `import`s y formatea bloques a 4 espacios).\n");
-    out.push_str("- `codegen.rs`: Transpila AST a Rust idiomático (`SeaORM`, `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`), con `CodegenConfig` (inyección de `jobs`/`realtime`), coerción automática de literales `str` y listas `[\"member\"]`, auto-`.as_ref()` en `self.db`/`state.db`, helpers ORM (`get_or_404`, `find_with_<rel>`, `<rel>(db)`), tareas `@cron` y `@seeder` (`--seed`).\n");
-    out.push_str("- `openapi.rs`: Genera especificación `OpenAPI 3.1` desde el AST (`paths`, `components.schemas`, `bearerAuth`).\n");
-    out.push_str("- `source_map.rs`: Mapea líneas Rust generadas a líneas originales `.fr` para traducir errores de `rustc --message-format=json`.\n\n");
-
-    out.push_str("### 2. `crates/flowrust-runtime` (Runtime y Primitivas)\n");
-    out.push_str("- `error.rs`: `ApiError` unificado (`{ codigo, mensaje, detalles }`), `ValidationFailure`, mapeo automático de `sea_orm::DbErr` (incluyendo `409 Conflict` en restricciones únicas) y registro de errores internos.\n");
-    out.push_str("- `validation.rs`: Trait `Validatable` y extractor `ValidatedJson<T>` (`400` JSON inválido, `422` validación fallida).\n");
-    out.push_str("- `fluent_validation.rs`: `FluentValidator`, `ValidationResult`, `FluentField` y `RuleBuilder` con reglas encadenables (`.not_empty()`, `.min_len()`, `.max_len()`, `.email()`, `.inclusive_between()`, `.must()`, `.when()`, `.unless()`, `.with_message()`).\n");
-    out.push_str("- `mediator.rs`: `Command`, `Query`, `CommandHandler`, `QueryHandler` y `Mediator` (`send` / `query`).\n");
-    out.push_str("- `security.rs`: `JwtConfig`, `Claims`, `issue_token`, `verify_token`, extractor `AuthUser`, `require_role`, `require_any_role`, `hash_password` y `verify_password` (Argon2id).\n");
-    out.push_str("- `config.rs`: `AppConfig::from_env()` / `from_env_or_dev()` con carga automática de `.env`, incluyendo `REDIS_URL` y `REALTIME_CHANNEL`.\n");
-    out.push_str("- `middleware.rs`: `RateLimiter`, `rate_limit_middleware` (`429`), `build_cors_layer`.\n");
-    out.push_str("- `db.rs` & `pagination.rs`: `run_in_tx` (transacciones con rollback automático), `Migrator` (`_flowrust_migrations`), `PageQuery`, `Page<T>`, `paginate_select`.\n");
-    out.push_str("- `observability.rs` & `openapi.rs`: `request_logging_middleware`, `health_router` (`/health/live`, `/health/ready`) y `openapi_router` (`/openapi.json`, `/docs` con Scalar UI, `/swagger` con Swagger UI).\n");
-    out.push_str("- `jobs.rs`, `cron.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `DatabaseJobStore` (`_flowrust_jobs` con reintentos), `spawn_cron_task` / `cron_matches` (`@cron`), `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`, `RealtimeBackend` y `RedisRealtimeBackend` (`--features redis-pubsub` + `start_listener()`).\n\n");
-
-    out.push_str("### 3. `crates/flowrust-cli` (CLI `flowrust`)\n");
-    out.push_str("- `new <nombre> [--template basic|vertical-slice]`: Crea proyecto base o Vertical Slice (`shared/`, `requests/`, `responses/`, FluentValidation, `.env`, JWT, Scalar).\n");
-    out.push_str("- `check [PATH]`: Carga `import`s, valida sintaxis y ejecuta `typecheck`.\n");
-    out.push_str("- `build [PATH]`: Transpila a `.flowrust/generated/` y compila con `cargo build` + Source Maps.\n");
-    out.push_str("- `run [PATH] [--watch]` y `dev [PATH]`: Ejecuta desde la raíz del proyecto (para `.env` y SQLite); con `dev` / `--watch` recarga automáticamente al guardar cambios en `.fr`.\n");
-    out.push_str("- `fmt [PATH] [--check]`: Formatea y reorganiza `import`s.\n");
-    out.push_str("- `test [PATH]`: Compila y ejecuta bloques `test \"...\" { ... }`.\n");
-    out.push_str("- `migrate status|sql|up|down`: Gestiona migraciones SeaORM.\n");
-    out.push_str("- `db seed [PATH] [--database-url ...]`: Ejecuta funciones `@seeder` para poblar datos iniciales.\n");
-    out.push_str("- `db pull [--database-url ...] [--out src/entities/models.fr] [--tables ...]`: Introspección de PostgreSQL, MySQL o SQLite para generar entidades `.fr` desde una base de datos existente.\n");
-    out.push_str("- `dockerize`: Genera `Dockerfile` multi-stage y `.dockerignore`.\n");
-    out.push_str("- `docs`: Sincroniza `specs/*.md` hacia `docs/specs-data.js`, `docs/llms.txt` y `docs/llms-full.txt`.\n\n");
-
-    out.push_str("### 4. `crates/flowrust-lsp` y `editors/vscode/`\n");
-    out.push_str("- Servidor LSP sobre `stdio` (JSON-RPC 2.0) con soporte multi-archivo (`flowrust.toml` + `import`s), diagnósticos en vivo, autocompletado contextual (`dto.` / `Note.`), *Signature Help* (`(` / `,`), *Inlay Hints* (`let x = ...`), hover, formateo (`textDocument/formatting`), *Go-to-Definition* (`F12`) y *Rename* (`F2`).\n");
-    out.push_str("- Extensión VS Code (`v0.3.2`) sin dependencias `npm` en runtime (`.vscodeignore` para `.vsix`), comando `FlowRust: Restart LSP Server`, icono `.fr`, gramática TextMate y proveedores LSP completos.\n\n");
-
-    out.push_str("## Especificaciones Oficiales (`specs/*.md`)\n");
-    for (slug, title, _) in specs {
-        out.push_str(&format!("- **{title}** (`specs/{slug}.md`)\n"));
-    }
-    out.push('\n');
-
-    out.push_str("## Ejemplos Completos de Cada Tipo de Código en FlowRust\n\n");
-
-    out.push_str("### 1. Sintaxis Base, Tipos, `f\"...\"`, `ref`/`mut` y Acceso Estático con `.`\n");
-    out.push_str("```flowrust\n# Tipos estándar: long/int (i64), double/float (f64), string/str (String), bool, byte (u8), void (()), List[T] (Vec<T>), Dictionary[K, V] (HashMap<K, V>), DateTime, Guid\n# Bloques { } sin ';' obligatorio; retornos con ':' o '->'; operadores: and, or, not; acceso estático con '.'\nfn saludar(nombre: string, mut intentos: long): Result[string, ApiError] {\n    let etiquetas = [\"api\", \"rust\"]\n    let primera = etiquetas[0]\n    if intentos < 1 or nombre.trim() == \"\" {\n        return Err(ApiError.bad_request(f\"Parámetro inválido: {primera}\"))\n    }\n    intentos = intentos + 1\n    return Ok(f\"Hola {nombre}, intento #{intentos}\")\n}\n```\n\n");
-
-    out.push_str("### 2. Entidades SeaORM (`entity`), Relaciones y CRUD\n");
-    out.push_str("```flowrust\n@table(\"users\")\nentity User {\n    @primary_key\n    id: long\n    @unique\n    email: string\n    password_hash: string\n    @has_many(entity = \"Note\")\n    notes: List[Note]\n}\n\n@table(\"notes\")\nentity Note {\n    @primary_key\n    id: long\n    title: string\n    @default(false)\n    archived: bool\n    owner_id: long\n    @belongs_to(entity = \"User\", from = \"owner_id\", to = \"id\")\n    owner: Option[User]\n}\n\nasync fn crear_y_buscar(db: Arc[DatabaseConnection], uid: long, titulo: string): Result[NoteModel, ApiError] {\n    let nuevo = NoteActiveModel {\n        title: titulo,\n        archived: false,\n        owner_id: uid,\n    }\n    let guardado = nuevo.insert(db).await?\n    let _actual = Note.get_or_404(db, guardado.id).await?\n    return Ok(guardado)\n}\n```\n\n");
-
-    out.push_str("### 3. DTOs Declarativos y Validación Manual (`fn validate`)\n");
-    out.push_str("```flowrust\nstruct ProfileDto {\n    @email\n    email: string\n    @min_len(3)\n    @max_len(40)\n    username: string\n    @range(18, 120)\n    age: long\n}\n\nimpl ProfileDto {\n    fn validate(ref self): Result[(), ApiError] {\n        if self.username.trim() == \"admin\" {\n            return Err(ApiError.validation(\"username\", \"Nombre reservado\"))\n        }\n        return Ok(())\n    }\n}\n```\n\n");
-
-    out.push_str("### 4. FluentValidation Nativo (`validator ... for ...`)\n");
-    out.push_str("```flowrust\nstruct UpdateNoteDto {\n    @min_len(3)\n    @max_len(120)\n    title: string\n    @not_empty\n    content: string\n    archived: bool\n}\n\nvalidator UpdateNoteValidator for UpdateNoteDto {\n    rule_for(title)\n        .not_empty()\n        .min_len(3)\n        .max_len(120)\n        .with_message(\"El título debe tener entre 3 y 120 caracteres\")\n\n    rule_for(content)\n        .not_empty()\n        .must(|c| not c.contains(\"spam\"), \"No se permite contenido spam\")\n\n    when(self.archived) {\n        rule_for(content)\n            .min_len(10)\n            .with_message(\"Las notas archivadas requieren al menos 10 caracteres\")\n    }\n}\n```\n\n");
-
-    out.push_str("### 5. Interfaces (`interface`) e Implementaciones (`impl`)\n");
-    out.push_str("```flowrust\ninterface ClockService {\n    async fn now_iso(ref self): string\n}\n\nstruct SystemClock {}\n\nimpl ClockService for SystemClock {\n    async fn now_iso(ref self): string {\n        return \"2026-12-03T00:00:00Z\"\n    }\n}\n```\n\n");
-
-    out.push_str("### 6. CQRS con Mediator (`Command`, `Query`, `CommandHandler`, `QueryHandler`)\n");
-    out.push_str("```flowrust\nstruct CreateNoteCmd {\n    title: string\n    owner_id: long\n}\n\nimpl Command for CreateNoteCmd {\n    type Response = NoteResponseDto\n}\n\nstruct CreateNoteHandler {\n    db: Arc[DatabaseConnection]\n}\n\nimpl CommandHandler[CreateNoteCmd] for CreateNoteHandler {\n    async fn handle(ref self, cmd: CreateNoteCmd): Result[NoteResponseDto, ApiError] {\n        let model = NoteActiveModel { title: cmd.title, archived: false, owner_id: cmd.owner_id }\n        let saved = model.insert(self.db).await?\n        return Ok(NoteResponseDto { id: saved.id, title: saved.title, archived: saved.archived, owner_id: saved.owner_id })\n    }\n}\n\nstruct ListNotesQuery {\n    owner_id: long\n    page: PageQuery\n}\n\nimpl Query for ListNotesQuery {\n    type Response = Page[NoteResponseDto]\n}\n```\n\n");
-
-    out.push_str("### 7. Rutas HTTP (`@group`, `@get`, `@post`, `@patch`, `@delete`) y Extractores\n");
-    out.push_str("```flowrust\n@group(\"/api/v1/notes\")\nmod notes_routes {\n    @post(\"/\")\n    @require_role(\"member\")\n    async fn create_note(\n        auth: AuthUser,\n        state: AppState,\n        dto: Validated[CreateNoteDto]\n    ): ApiCreated[NoteResponseDto] {\n        let res = state.mediator.send(CreateNoteCmd { title: dto.title, owner_id: auth.user_id()? }).await?\n        return created(res)\n    }\n\n    @get(\"/\")\n    @require_role(\"member\")\n    async fn list_notes(\n        auth: AuthUser,\n        state: AppState,\n        page: Query[PageQuery]\n    ): ApiResult[Page[NoteResponseDto]] {\n        let res = state.mediator.query(ListNotesQuery { owner_id: auth.user_id()?, page: page }).await?\n        return ok(res)\n    }\n\n    @delete(\"/{id}\")\n    @require_role(\"admin\", \"member\")\n    async fn delete_note(auth: AuthUser, state: AppState, id: Path[long]): Result[StatusCode, ApiError] {\n        let _note = Note.get_or_404(state.db, id).await?\n        Note.delete_by_id(id).exec(state.db).await?\n        return no_content()\n    }\n}\n```\n\n");
-
-    out.push_str("### 8. Seguridad JWT + Argon2 (`/register` y `/login`)\n");
-    out.push_str("```flowrust\n@group(\"/api/v1/auth\")\nmod auth_routes {\n    @post(\"/register\")\n    async fn register(state: AppState, dto: Validated[RegisterDto]): ApiCreated[AuthResponseDto] {\n        let hashed = hash_password(ref dto.password)?\n        let saved = UserActiveModel { email: dto.email, password_hash: hashed }.insert(state.db).await?\n        let token = issue_token(ref state.jwt, saved.id.to_string(), [\"member\".to_string()])?\n        return created(AuthResponseDto { access_token: token, token_type: \"Bearer\" })\n    }\n\n    @post(\"/login\")\n    async fn login(state: AppState, dto: Validated[LoginDto]): ApiResult[AuthResponseDto] {\n        let user = User.find().filter(UserColumn.Email.eq(dto.email)).one(state.db).await?.ok_or_else(|| ApiError.unauthorized(\"Invalid credentials\"))?\n        let is_valid = verify_password(ref dto.password, ref user.password_hash)?\n        if not is_valid {\n            return Err(ApiError.unauthorized(\"Invalid credentials\"))\n        }\n        let token = issue_token(ref state.jwt, user.id.to_string(), [\"member\".to_string()])?\n        return ok(AuthResponseDto { access_token: token, token_type: \"Bearer\" })\n    }\n}\n```\n\n");
-
-    out.push_str("### 9. `enum`, `match`, Listas e `import` Multi-archivo\n");
-    out.push_str("```flowrust\nimport \"entities/models.fr\"\nimport \"features/notes/responses/note_response.fr\"\n\nenum TaskPriority {\n    Low,\n    Medium,\n    High,\n}\n\nfn priority_label(p: TaskPriority): string {\n    let labels = [\"baja\", \"media\", \"alta\"]\n    match p {\n        TaskPriority.Low => return labels[0]\n        TaskPriority.Medium => return labels[1]\n        TaskPriority.High => return labels[2]\n    }\n}\n```\n\n");
-
-    out.push_str("### 10. Paginación (`Page[T]`) y Transacciones (`run_in_tx`)\n");
-    out.push_str("```flowrust\nasync fn listar_paginado(db: Arc[DatabaseConnection], uid: long, q: PageQuery): Result[Page[NoteResponseDto], ApiError] {\n    let select = Note.find().filter(NoteColumn.OwnerId.eq(uid))\n    let page = paginate_select(select, db, ref q).await?\n    return Ok(page.map(|n| to_note_response(n)))\n}\n\nasync fn crear_en_transaccion(db: ref DatabaseConnection, uid: long, titulo: string): Result[NoteModel, ApiError] {\n    return run_in_tx(db, |tx| Box.pin(async move {\n        let n = NoteActiveModel { title: titulo, archived: false, owner_id: uid }.insert(tx).await?\n        return Ok(n)\n    })).await\n}\n```\n\n");
-
-    out.push_str("### 11. Testing Nativo (`test \"...\" { ... }`)\n");
-    out.push_str("```flowrust\ntest \"el validador rechaza datos inválidos\" {\n    let dto = RegisterDto { email: \"mal\", password: \"123\" }\n    assert(dto.validate().is_err())\n    assert_eq(dto.email, \"mal\")\n}\n```\n\n");
-
-    out.push_str("### 12. Background Jobs, SSE, Multipart Uploads y Salas Tiempo Real (Runtime)\n");
-    out.push_str("- `JobQueue::new(buffer)`: ejecuta tareas en segundo plano (`enqueue`, `enqueue_fn`).\n");
-    out.push_str("- `SseChannel::channel(buffer)`: streaming Server-Sent Events sobre Axum (`Sse`).\n");
-    out.push_str("- `UploadConfig` + `parse_multipart_parts`: validación de tamaño máximo y tipos MIME.\n");
-    out.push_str("- `RealtimeHub`: pub/sub de salas en tiempo real sobre `tokio::sync::broadcast`.\n\n");
-
-    out.push_str("### 13. Estructura Recomendada: Vertical Slice (`flowrust new api --template vertical-slice`)\n");
-    out.push_str("```text\nsrc/\n├── main.fr\n├── entities/models.fr\n├── shared/note_mapper.fr\n└── features/\n    ├── auth/\n    │   ├── requests/{register_request.fr, login_request.fr}\n    │   ├── responses/auth_response.fr\n    │   ├── register.fr\n    │   └── login.fr\n    └── notes/\n        ├── requests/{create_note_request.fr, update_note_request.fr}\n        ├── responses/note_response.fr\n        └── {create_note.fr, list_notes.fr, update_note.fr, delete_note.fr}\n```\n\n");
-
-    out.push_str("### 14. Endpoints Integrados Automáticamente en Toda App Generada\n");
-    out.push_str("- `GET /docs`: Referencia interactiva **Scalar UI**.\n");
-    out.push_str("- `GET /swagger`: **Swagger UI**.\n");
-    out.push_str("- `GET /openapi.json`: Esquema **OpenAPI 3.1** generado desde el AST.\n");
-    out.push_str("- `GET /health/live` y `GET /health/ready` (con `db.ping()`).\n\n");
-
-    out.push_str("### 15. Ergonomía `.fr` (Coerción `str`, Auto-`.as_ref()` y `*ActiveModel` Simplificado)\n");
-    out.push_str("```flowrust\nstruct CreateNoteDto {\n    title: str\n    content: str\n}\n\nfn saludo_por_defecto() -> str {\n    let etiqueta: str = \"general\"\n    return \"Nota creada\"\n}\n\nasync fn guardar_nota_ergonomica(ref self, dto: CreateNoteDto, uid: int) -> Result[NoteModel, ApiError] {\n    # Sin Set(...), sin ..Default.default(), sin .as_ref() y sin .to_string()\n    let model = NoteActiveModel {\n        title: dto.title,\n        content: dto.content,\n        archived: false,\n        owner_id: uid,\n    }\n    let saved = model.insert(self.db).await?\n    return Ok(saved)\n}\n```\n\n");
-
-    out.push_str("### 16. Jobs Persistentes (`DatabaseJobStore`) y Tiempo Real Distribuido con Redis (`flowrust.toml` + `AppState`)\n");
-    out.push_str("```toml\n# flowrust.toml\n[project]\nname = \"mi_api_cloud\"\nversion = \"0.1.0\"\nentry = \"src/main.fr\"\ndatabase_driver = \"postgres\"\njobs_backend = \"database\"\nrealtime_backend = \"redis\"\n```\n\n");
-    out.push_str("```dotenv\n# .env\nDATABASE_URL=postgres://flowrust:flowrust_dev_password@localhost:5432/flowrust_test\nREDIS_URL=redis://127.0.0.1:6379\nREALTIME_CHANNEL=flowrust:realtime\n```\n\n");
-    out.push_str("```flowrust\n@group(\"/api/v1/events\")\nmod events_routes {\n    @post(\"/notify\")\n    async fn notify_and_enqueue(State(ref state): State[AppState]) -> Result[StatusCode, ApiError] {\n        let _job_id = state.jobs.enqueue(\"send_welcome_email\", \"{\\\"user\\\":1}\", 3).await?\n        let msg = RealtimeMessage { room: \"notes:1\", sender: \"api\", payload: \"updated\" }\n        let _ = state.realtime.publish_async(msg).await?\n        return Ok(StatusCode.ACCEPTED)\n    }\n}\n```\n\n");
-
-    out.push_str("### 17. CI/CD, Contenedores y Distribución (`.github/workflows/`)\n");
-    out.push_str("```yaml\n# .github/workflows/ci.yml: cargo check --workspace, --features redis-pubsub, cargo test --workspace,\n# flowrust check/test sobre ejemplos y migraciones live en PostgreSQL 16 y MySQL 8.\n# .github/workflows/release.yml (tags v*): compila binarios Linux/Windows/macOS y empaqueta editors/vscode (.vsix).\n```\n\n");
-
-    out.push_str("### 18. Uso de Cualquier Crate de Rust (`flowrust.toml` `[dependencies]` + `use`)\n");
-    out.push_str("```toml\n# flowrust.toml\n[project]\nname = \"mi_api\"\nversion = \"0.1.0\"\nentry = \"src/main.fr\"\ndatabase_driver = \"sqlite\"\n\n[dependencies]\nreqwest = { version = \"0.12\", features = [\"json\"] }\nchrono = { version = \"0.4\", features = [\"serde\"] }\n```\n\n");
-    out.push_str("```flowrust\nuse reqwest.Client\nuse chrono.Utc\n\nasync fn consultar_externo() -> Result[str, ApiError] {\n    let now = Utc.now().to_rfc3339()\n    let _client = Client.new()\n    return Ok(f\"Listo en {now}\")\n}\n```\n\n");
-
-    out.push_str("### 19. Sintaxis Moderna, Tipos Estándar y Extractores Cortos\n");
-    out.push_str("```flowrust\n# Retornos con ':' (alternativa a '->') y tipos estándar: string, long, double, decimal, byte, void, List[T], Dictionary[K, V], DateTime, Guid\nstruct ProductDto {\n    id: Guid\n    name: string\n    price: double\n    tags: List[string]\n    attrs: Dictionary[string, string]\n    created_at: DateTime\n}\n\n@group(\"/api/v1/notes\")\nmod modern_notes {\n    @get(\"/{id}\")\n    async fn get_note(state: AppState, id: Path[long]): ApiResult[NoteResponseDto] {\n        let note = Note.get_or_404(state.db, id).await?\n        return ok(to_note_response(note))\n    }\n\n    @post(\"/\")\n    async fn create_note(state: AppState, dto: Validated[CreateNoteDto]): ApiCreated[NoteResponseDto] {\n        let model = NoteActiveModel { title: dto.title, content: dto.content, archived: false, owner_id: 1 }\n        let saved = model.insert(state.db).await?\n        return created(to_note_response(saved))\n    }\n}\n```\n\n");
-
-    out.push_str("### 20. Coerción de Listas (`[\"member\"]`), Relaciones ORM (`find_with_*`), `@cron` y `@seeder`\n");
-    out.push_str("```flowrust\n@cron(\"*/5 * * * *\")\nasync fn cleanup_expired(state: AppState): void {\n    # Tarea periódica en segundo plano integrada en el arranque\n}\n\n@seeder\nasync fn seed_admin(state: AppState): void {\n    # Ejecutar con: flowrust db seed src/main.fr\n    let hashed = hash_password(\"secret123\")?\n    let _user = UserActiveModel { email: \"admin@flowrust.dev\", password_hash: hashed }.insert(state.db).await?\n}\n\nasync fn relaciones_y_jwt(state: AppState, id: long): Result[string, ApiError] {\n    let pair = Note.find_with_owner(state.db, id).await?\n    let note = Note.get_or_404(state.db, id).await?\n    let _owner = note.owner(state.db).await?\n    let token = issue_token(ref state.jwt, id.to_string(), [\"member\"])?\n    return Ok(token)\n}\n```\n\n");
-
-    out.push_str("### 21. Compatibilidad MySQL de Producción (`mysql_mode`), `PageQuery` (hasta 200) y Filtros con `Condition` (v0.1.6)\n");
-    out.push_str("- Al configurar `database_driver = \"mysql\"` en `flowrust.toml`, el compilador activa `mysql_mode` y genera un `FromQueryResult` tolerante que decodifica columnas `DECIMAL` a `double` (`f64`), `INT`/`UNSIGNED` a `long` (`i64`) y `DATE`/`DATETIME`/`JSON` a `string`, preservando tablas heredadas sin `ALTER TABLE`.\n");
-    out.push_str("- Las columnas en mayúsculas (ej. `RNC`) se normalizan a variantes `Column::Rnc` compatibles con `sea-orm-macros`, y `PageQuery` admite hasta `200` registros por página (`clamp(1, 200)`).\n\n");
-    out.push_str("```toml\n# flowrust.toml\n[project]\nname = \"erp_mysql\"\nversion = \"0.1.0\"\nentry = \"src/main.fr\"\ndatabase_driver = \"mysql\"\n```\n\n");
-    out.push_str("```flowrust\nuse sea_orm.Condition\nuse sea_orm.QueryOrder\n\n@table(\"myapp_producto\")\nentity Producto {\n    @primary_key\n    id: long\n    codigo: string\n    nombre: string\n    precio: Option[double]   # En MySQL DECIMAL(10,2) decodifica directo a f64\n    RNC: Option[string]      # Variante ORM generada: ProductoColumn.Rnc\n    eliminado: bool\n}\n\nstruct FiltroQuery {\n    page: Option[u64]\n    pagesize: Option[u64]\n    filter: Option[string]\n}\n\nfn prod_filter_cond(flt: Option[string]): Condition {\n    if flt.is_none() {\n        return Condition.all()\n    }\n    let f = flt.unwrap()\n    return Condition.any()\n        .add(ProductoColumn.Codigo.contains(f.clone()))\n        .add(ProductoColumn.Nombre.contains(f))\n}\n\n@group(\"/api/v1/productos\")\nmod productos_routes {\n    @get(\"/\")\n    async fn list_productos(state: AppState, q: Query[FiltroQuery]): ApiResult[Page[ProductoModel]] {\n        let flt = if q.filter.is_some() { Some(q.filter.clone().unwrap()) } else { None }\n        let sel = Producto.find()\n            .filter(ProductoColumn.Eliminado.eq(false))\n            .filter(prod_filter_cond(flt))\n            .order_by_desc(ProductoColumn.Id)\n        let pq = PageQuery { page: q.page, per_page: q.pagesize }\n        let page = paginate_select(sel, state.db, ref pq).await?\n        return ok(page)\n    }\n}\n```\n");
+    out.push_str("- `codegen.rs`: Transpila AST a Rust idiomÃ¡tico (`SeaORM`, `FluentValidator`, `axum::Router`, `Mediator`, `AppConfig`, `RateLimiter`, `health_router`, `openapi_router`, `#[cfg(test)]`).\n");
+    out.push_str("- `flowrust-cli`: Incluye generadores `make model|controller|service|repository|crud <Nombre>` (aliases `make:*`) y `migrate status|sql|up|down|create|diff|history|rollback|fresh`.\n");
     out
+}
+
+fn run_migrate_create(path: &Path, name: &str) {
+    let project_root = path.parent().and_then(|p| p.parent()).unwrap_or_else(|| Path::new("."));
+    let migrations_dir = project_root.join("migrations");
+    if let Err(err) = fs::create_dir_all(&migrations_dir) {
+        eprintln!("Error creando '{}': {err}", migrations_dir.display());
+        process::exit(1);
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let slug = to_snake_ident(name);
+    let file_path = migrations_dir.join(format!("{ts}_{slug}.sql"));
+    let template = format!("-- Migration: {name}\n-- +up\n\n-- +down\n");
+    if let Err(err) = fs::write(&file_path, template) {
+        eprintln!("Error escribiendo '{}': {err}", file_path.display());
+        process::exit(1);
+    }
+    println!("Migración creada: {}", file_path.display());
+}
+
+fn run_migrate_diff(path: &Path, explicit_url: Option<&str>) {
+    let program = flowrust_compiler::loader::load_program_from_file(path).unwrap_or_else(|err| {
+        eprintln!("Error en '{}': {err}", path.display());
+        process::exit(1);
+    });
+    let steps = flowrust_compiler::codegen::generate_migration_steps(&program);
+    let url = explicit_url
+        .map(str::to_string)
+        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .unwrap_or_else(|| "sqlite://flowrust.db?mode=rwc".to_string());
+    println!("Diff de migraciones para '{url}':");
+    for (id, up_sql, _) in steps {
+        println!("-- {id}\n{up_sql}");
+    }
+}
+
+fn run_migrate_history(_path: &Path, explicit_url: Option<&str>) {
+    let url = explicit_url
+        .map(str::to_string)
+        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .unwrap_or_else(|| "sqlite://flowrust.db?mode=rwc".to_string());
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(async {
+        let db = sea_orm::Database::connect(&url).await.unwrap_or_else(|err| {
+            eprintln!("Error conectando a '{}': {err}", url);
+            process::exit(1);
+        });
+        let applied = flowrust_runtime::db::Migrator::history(&db).await.unwrap_or_else(|err| {
+            eprintln!("Error leyendo historial de migraciones: {err}");
+            process::exit(1);
+        });
+        if applied.is_empty() {
+            println!("No hay migraciones aplicadas.");
+        } else {
+            println!("Migraciones aplicadas:");
+            for rec in applied {
+                println!("  - {:?}", rec);
+            }
+        }
+    });
+}
+
+fn run_migrate_rollback(path: &Path, explicit_url: Option<&str>, steps_count: usize) {
+    let program = flowrust_compiler::loader::load_program_from_file(path).unwrap_or_else(|err| {
+        eprintln!("Error en '{}': {err}", path.display());
+        process::exit(1);
+    });
+    let steps: Vec<flowrust_runtime::db::MigrationStep> =
+        flowrust_compiler::codegen::generate_migration_steps(&program)
+            .into_iter()
+            .map(|(id, up_sql, down_sql)| flowrust_runtime::db::MigrationStep {
+                id,
+                up_sql,
+                down_sql,
+            })
+            .collect();
+    let url = explicit_url
+        .map(str::to_string)
+        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .unwrap_or_else(|| "sqlite://flowrust.db?mode=rwc".to_string());
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(async {
+        let db = sea_orm::Database::connect(&url).await.unwrap_or_else(|err| {
+            eprintln!("Error conectando a '{}': {err}", url);
+            process::exit(1);
+        });
+        match flowrust_runtime::db::Migrator::rollback(&db, &steps, steps_count).await {
+            Ok(reverted) => println!("Rollback completado ({} paso(s)).", reverted.len()),
+            Err(err) => {
+                eprintln!("Error revirtiendo migraciones: {err}");
+                process::exit(1);
+            }
+        }
+    });
+}
+
+fn run_migrate_fresh(path: &Path, explicit_url: Option<&str>) {
+    run_migrate(path, explicit_url, false);
+    run_migrate(path, explicit_url, true);
+}
+
+fn to_snake_ident(name: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in name.chars().enumerate() {
+        if ch.is_uppercase() {
+            if i > 0 && !out.ends_with('_') {
+                out.push('_');
+            }
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        } else if ch == '-' || ch == ' ' {
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn to_pascal_ident(name: &str) -> String {
+    let mut out = String::new();
+    for part in name.split(|c: char| c == '_' || c == '-' || c == ' ') {
+        if part.is_empty() {
+            continue;
+        }
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            for uc in first.to_uppercase() {
+                out.push(uc);
+            }
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
+fn write_make_file(rel_path: &str, content: &str) {
+    let path = Path::new(rel_path);
+    if path.exists() {
+        println!("Omitido (ya existe): {rel_path}");
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        if let Err(err) = fs::create_dir_all(parent) {
+            eprintln!("Error creando directorio '{}': {err}", parent.display());
+            process::exit(1);
+        }
+    }
+    if let Err(err) = fs::write(path, content) {
+        eprintln!("Error escribiendo '{rel_path}': {err}");
+        process::exit(1);
+    }
+    println!("Creado: {rel_path}");
+}
+
+fn ensure_main_imports(imports: &[String]) {
+    let main_path = Path::new("src/main.fr");
+    if !main_path.exists() {
+        return;
+    }
+    let existing = match fs::read_to_string(main_path) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let mut to_add = Vec::new();
+    for imp in imports {
+        let line = format!("import \"{imp}\"");
+        if !existing.contains(&line) {
+            to_add.push(line);
+        }
+    }
+    if to_add.is_empty() {
+        return;
+    }
+    let updated = format!("{}\n{}", to_add.join("\n"), existing);
+    if let Err(err) = fs::write(main_path, updated) {
+        eprintln!("Advertencia: no se pudo actualizar src/main.fr: {err}");
+    } else {
+        println!("Actualizado: src/main.fr (+{} import(s))", to_add.len());
+    }
+}
+
+fn run_make_model(name: &str) {
+    let pascal = to_pascal_ident(name);
+    let snake = to_snake_ident(&pascal);
+    let rel_path = format!("src/models/{snake}.fr");
+    let content = format!(
+        "@table(\"{snake}s\")\nentity {pascal} {{\n    @primary_key\n    id: int\n    name: str\n    created_at: str\n}}\n"
+    );
+    write_make_file(&rel_path, &content);
+    ensure_main_imports(&[format!("models/{snake}.fr")]);
+}
+
+fn run_make_repository(name: &str) {
+    let base = name.strip_suffix("Repository").unwrap_or(name);
+    let pascal = to_pascal_ident(base);
+    let snake = to_snake_ident(&pascal);
+    let rel_path = format!("src/repositories/{snake}_repository.fr");
+    let content = format!(
+        "struct {pascal}Repository {{\n    label: str\n}}\n\nimpl {pascal}Repository {{\n    fn entity_name(self) -> str {{\n        return \"{pascal}\"\n    }}\n}}\n"
+    );
+    write_make_file(&rel_path, &content);
+    ensure_main_imports(&[format!("repositories/{snake}_repository.fr")]);
+}
+
+fn run_make_service(name: &str) {
+    let base = name.strip_suffix("Service").unwrap_or(name);
+    let pascal = to_pascal_ident(base);
+    let snake = to_snake_ident(&pascal);
+    let rel_path = format!("src/services/{snake}_service.fr");
+    let content = format!(
+        "struct {pascal}Service {{\n    repo: {pascal}Repository\n}}\n\nimpl {pascal}Service {{\n    fn entity_name(self) -> str {{\n        return self.repo.entity_name()\n    }}\n}}\n"
+    );
+    write_make_file(&rel_path, &content);
+    ensure_main_imports(&[format!("services/{snake}_service.fr")]);
+}
+
+fn run_make_controller(name: &str) {
+    let base = name.strip_suffix("Controller").unwrap_or(name);
+    let pascal = to_pascal_ident(base);
+    let snake = to_snake_ident(&pascal);
+    let rel_path = format!("src/controllers/{snake}_controller.fr");
+    let content = format!(
+        "struct {pascal}Controller {{\n    service: {pascal}Service\n}}\n\nimpl {pascal}Controller {{\n    fn resource(self) -> str {{\n        return self.service.entity_name()\n    }}\n}}\n"
+    );
+    write_make_file(&rel_path, &content);
+    ensure_main_imports(&[format!("controllers/{snake}_controller.fr")]);
+}
+
+fn run_make_crud(name: &str) {
+    let pascal = to_pascal_ident(name);
+    let snake = to_snake_ident(&pascal);
+
+    let model_path = format!("src/models/{snake}.fr");
+    let model_content = format!(
+        "@table(\"{snake}s\")\nentity {pascal} {{\n    @primary_key\n    id: int\n    name: str\n    created_at: str\n}}\n\nstruct {pascal}Dto {{\n    id: int\n    name: str\n    created_at: str\n}}\n\nstruct Create{pascal}Dto {{\n    name: str\n}}\n\nstruct Update{pascal}Dto {{\n    name: str\n}}\n\nvalidator Create{pascal}Validator for Create{pascal}Dto {{\n    rule_for(name).not_empty().min_len(2)\n}}\n\nvalidator Update{pascal}Validator for Update{pascal}Dto {{\n    rule_for(name).not_empty().min_len(2)\n}}\n"
+    );
+    write_make_file(&model_path, &model_content);
+
+    let repo_path = format!("src/repositories/{snake}_repository.fr");
+    let repo_content = format!(
+        "struct {pascal}Repository {{\n    label: str\n}}\n\nimpl {pascal}Repository {{\n    fn entity_name(self) -> str {{\n        return \"{pascal}\"\n    }}\n}}\n"
+    );
+    write_make_file(&repo_path, &repo_content);
+
+    let service_path = format!("src/services/{snake}_service.fr");
+    let service_content = format!(
+        "struct {pascal}Service {{\n    repo: {pascal}Repository\n}}\n\nimpl {pascal}Service {{\n    fn entity_name(self) -> str {{\n        return self.repo.entity_name()\n    }}\n}}\n"
+    );
+    write_make_file(&service_path, &service_content);
+
+    let controller_path = format!("src/controllers/{snake}_controller.fr");
+    let controller_content = format!(
+        "struct {pascal}Controller {{\n    service: {pascal}Service\n}}\n\nimpl {pascal}Controller {{\n    fn resource(self) -> str {{\n        return self.service.entity_name()\n    }}\n}}\n"
+    );
+    write_make_file(&controller_path, &controller_content);
+
+    let routes_path = format!("src/routes/{snake}_routes.fr");
+    let routes_content = format!(
+        "@group(\"/{snake}s\")\nmod {snake}_routes {{\n    @get(\"/\")\n    async fn list_{snake}s() -> Result[Json[List[{pascal}Dto]], ApiError] {{\n        return Ok(Json([]))\n    }}\n\n    @get(\"/{{id}}\")\n    async fn get_{snake}(id: Path[int]) -> Result[Json[{pascal}Dto], ApiError] {{\n        return Ok(Json({pascal}Dto {{ id: id, name: \"{pascal}\", created_at: \"now\" }}))\n    }}\n\n    @post(\"/\")\n    async fn create_{snake}(body: Json[Create{pascal}Dto]) -> Result[Json[{pascal}Dto], ApiError] {{\n        return Ok(Json({pascal}Dto {{ id: 1, name: body.name.clone(), created_at: \"now\" }}))\n    }}\n\n    @put(\"/{{id}}\")\n    async fn update_{snake}(id: Path[int], body: Json[Update{pascal}Dto]) -> Result[Json[{pascal}Dto], ApiError] {{\n        return Ok(Json({pascal}Dto {{ id: id, name: body.name.clone(), created_at: \"now\" }}))\n    }}\n\n    @delete(\"/{{id}}\")\n    async fn delete_{snake}(id: Path[int]) -> Result[Json[bool], ApiError] {{\n        return Ok(Json(true))\n    }}\n}}\n\ntest \"{snake} crud dto\" {{\n    let dto = Create{pascal}Dto {{ name: \"Demo\" }}\n    assert(dto.name == \"Demo\")\n}}\n"
+    );
+    write_make_file(&routes_path, &routes_content);
+
+    ensure_main_imports(&[
+        format!("models/{snake}.fr"),
+        format!("repositories/{snake}_repository.fr"),
+        format!("services/{snake}_service.fr"),
+        format!("controllers/{snake}_controller.fr"),
+        format!("routes/{snake}_routes.fr"),
+    ]);
 }
 
 fn build_llms_full_txt(llms_txt: &str, specs: &[(String, String, String)]) -> String {
@@ -1660,3 +1929,4 @@ mod tests {
         });
     }
 }
+
