@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FlowRust v0.1.12 — APIs Web Expresivas Compiladas a Rust Nativo</title>
+  <title>FlowRust v0.1.12 — Lenguaje de Programación Compilado a Rust Nativo</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="alternate" type="text/plain" title="LLMs Documentation (llms.txt)" href="llms.txt" />
   <link rel="alternate" type="text/plain" title="LLMs Full Documentation (llms-full.txt)" href="llms-full.txt" />
@@ -33,11 +33,10 @@
   <main class="container">
     <section class="hero">
       <img src="assets/logo.png" alt="FlowRust Logo" class="hero-logo" />
-      <div class="pill">v0.1.12 · Axum · SeaORM · Tokio · Redis · FluentValidation · JWT</div>
-      <h1>APIs web expresivas y modernas, compiladas a <span>Rust nativo</span>.</h1>
+      <div class="pill">v0.1.12 · Lenguaje .fr · Compilador &amp; LSP · Genéricos · Interop crates.io · Web &amp; ORM</div>
+      <h1>Un lenguaje de programación expresivo, compilado a <span>Rust nativo</span>.</h1>
       <p>
-        Escribe entidades, DTOs validados, rutas con extractores cortos, tipos familiares (<code>string</code>, <code>long</code>, <code>List[T]</code>, <code>DateTime</code>, <code>Guid</code>)
-        y usa cualquier crate de <code>crates.io</code> sin punto y coma ni ceremonia.
+        Escribe aplicaciones backend, CLIs y servicios en <code>.fr</code> con sintaxis limpia sin punto y coma, tipos fuertes (<code>string</code>, <code>long</code>, <code>List[T]</code>, <code>DateTime</code>, <code>Guid</code>), genéricos (<code>struct[T]</code>, <code>type[T]</code>, <code>fn[T]</code>), <code>enum</code> + <code>match</code>, tests nativos y acceso directo a cualquier crate de <code>crates.io</code>.
       </p>
       <div class="cta-row">
         <a href="https://marketplace.visualstudio.com/items?itemName=FlowRust.flowrust" target="_blank" rel="noopener" class="btn btn-primary">Instalar Extensión VS Code</a>
@@ -165,13 +164,13 @@ flowrust dev src/main.fr</pre>
     </section>
 
     <section id="architecture" class="section">
-      <h2 class="section-title">Pilares del Framework</h2>
-      <p class="section-sub">26 fases completadas para construir APIs en producción sobre el ecosistema Rust.</p>
+      <h2 class="section-title">Pilares del Lenguaje y Ecosistema</h2>
+      <p class="section-sub">Un lenguaje de programación moderno con compilador propio (<code>flowrust-compiler</code>), LSP, CLI y runtime nativo para producción.</p>
       <div class="cards">
         <article class="card">
-          <span class="card-badge">Sintaxis &amp; Tipos</span>
-          <h3>Ergonomía Moderna</h3>
-          <p>Retornos con <code>:</code> o <code>-&gt;</code>, tipos estándar (<code>string</code>, <code>long</code>, <code>double</code>, <code>List[T]</code>, <code>DateTime</code>, <code>Guid</code>), coerción automática de literales y listas (<code>["member"]</code>) y <code>*ActiveModel</code> sin ruido.</p>
+          <span class="card-badge">Lenguaje &amp; Sintaxis</span>
+          <h3>Expresivo y Tipado</h3>
+          <p>Bloques <code>{ }</code> sin <code>;</code> obligatorio, genéricos <code>struct[T]</code> / <code>type[T]</code> / <code>fn[T]</code>, <code>enum</code> + <code>match</code>, <code>interface</code>/<code>impl</code>, imports con punto (<code>use a.b.{C}</code>), bloques <code>test</code> y tipos estándar (<code>string</code>, <code>long</code>, <code>double</code>, <code>List[T]</code>, <code>DateTime</code>, <code>Guid</code>).</p>
         </article>
         <article class="card">
           <span class="card-badge">Persistencia</span>
@@ -250,14 +249,19 @@ flowrust dev src/main.fr</pre>
               <td>Extractores Axum cortos en handlers</td>
             </tr>
             <tr>
-              <td><code>fn f(...): ApiResult[T]</code> + <code>ok(...)</code> / <code>created(...)</code></td>
-              <td><code>fn f(...) -&gt; ApiResult&lt;T&gt;</code></td>
-              <td>Retornos modernos estilo TypeScript/Kotlin</td>
+              <td><code>fn f(...): ApiResult[T]</code> + <code>ok(...)</code> / <code>ok_msg(...)</code></td>
+              <td><code>fn f(...) -&gt; ApiResult&lt;T&gt;</code> (<code>{ success, message, data }</code>)</td>
+              <td>Respuestas estándar con paginación plana (y <code>RawApiResult[T]</code> sin envoltorio)</td>
             </tr>
             <tr>
-              <td><code>use reqwest.Client</code> + <code>[dependencies]</code></td>
-              <td><code>use reqwest::Client;</code> en <code>Cargo.toml</code></td>
-              <td>Interoperabilidad con cualquier crate de <code>crates.io</code></td>
+              <td><code>struct Env[T]</code> / <code>type Res[T] = ...</code> / <code>fn ok[T]</code></td>
+              <td><code>pub struct Env&lt;T&gt;</code> / <code>pub type Res&lt;T&gt;</code> / <code>fn ok&lt;T&gt;</code></td>
+              <td>Genéricos del lenguaje y <code>ApiResult</code> 100% personalizables</td>
+            </tr>
+            <tr>
+              <td><code>use sea_orm.sea_query.{Alias, Expr}</code> + <code>[dependencies]</code></td>
+              <td><code>use sea_orm::sea_query::{Alias, Expr};</code></td>
+              <td>Notación con punto (<code>.</code>) e interoperabilidad total con <code>crates.io</code></td>
             </tr>
             <tr>
               <td><code>@cron("*/5 * * * *")</code> / <code>Note.find_with_owner(...)</code></td>
@@ -567,7 +571,7 @@ flowrust migrate fresh src/main.fr</pre>
     <section id="llms" class="section">
       <h2 class="section-title">Para Modelos de IA (<code>llms.txt</code>)</h2>
       <p class="section-sub">
-        Archivos en texto plano optimizados para LLMs con la arquitectura interna de cada crate del framework, 20 bloques de ejemplo y las 26 especificaciones oficiales.
+        Archivos en texto plano optimizados para LLMs con la arquitectura interna del compilador, runtime, CLI y LSP de FlowRust (<code>v0.1.12</code>), ejemplos <code>.fr</code> y especificaciones oficiales.
       </p>
       <div class="cta-row">
         <a href="llms.txt" class="btn btn-primary">Abrir llms.txt</a>
@@ -578,7 +582,7 @@ flowrust migrate fresh src/main.fr</pre>
 
   <footer class="footer">
     <div class="container">
-      FlowRust v1.0 — Documentación generada desde <code>specs/*.md</code> mediante <code>flowrust docs</code>.
+      FlowRust v0.1.12 — Lenguaje de programación compilado a Rust nativo. Documentación sincronizada con <code>flowrust docs</code>.
     </div>
   </footer>
 
