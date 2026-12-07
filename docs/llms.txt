@@ -1,4 +1,4 @@
-# FlowRust
+# FlowRust (v0.1.12)
 
 > Lenguaje y framework web expresivo con sintaxis de bloques `{ }` sin `;` obligatorio que transpila a Rust nativo sobre Axum, SeaORM, Tokio, Mediator, FluentValidation, JWT y Argon2.
 
@@ -11,8 +11,8 @@
 
 ### 1. `crates/flowrust-compiler` (Compilador `.fr` → Rust)
 - `lexer.rs`: Tokeniza palabras clave (`entity`, `struct`, `enum`, `interface`, `impl`, `mod`, `validator`, `fn`, `async`, `match`, `test`), `f"..."`, atributos `@...` y supresión de saltos de línea dentro de `()` / `[]`.
-- `ast.rs`: Define `Program`, `Item` (`Entity`, `Struct`, `Enum`, `Interface`, `Impl`, `Mod`, `Validator`, `Function`, `Test`), expresiones y sentencias.
-- `parser.rs`: Parser descendente recursivo + Pratt parser para expresiones, encadenamiento multilínea y bloques `validator ... for ...` (`rule_for`, `when`, `unless`).
+- `ast.rs`: Define `Program`, `Item` (`Entity`, `Struct`, `TypeAlias`, `Enum`, `Interface`, `Impl`, `Mod`, `Validator`, `Function`, `Test`), genéricos `[T]` en `struct`/`type`/`fn`, expresiones y sentencias.
+- `parser.rs`: Parser descendente recursivo + Pratt parser para expresiones, encadenamiento multilínea, parámetros genéricos `[T, ...]` en `struct`, `type` de nivel superior y `fn`, y bloques `validator ... for ...` (`rule_for`, `when`, `unless`).
 - `loader.rs`: Resuelve recursivamente `import "ruta.fr"` relativos con detección de ciclos, `LoadedProject` y `load_project_with_overrides` (buffers en memoria).
 - `typecheck.rs`: Validación semántica previa a `rustc` (tipos duplicados, relaciones `@has_many`/`@belongs_to`, colisiones de rutas HTTP, `@require_role` sin `AuthUser`, `validator`, y chequeo profundo de `let`, `return`, campos, aridad, `if`/`not` y `match` exhaustivo).
 - `formatter.rs`: `format_source` y `organize_and_format_source` (ordena y deduplica `import`s y formatea bloques a 4 espacios).
@@ -21,7 +21,7 @@
 - `source_map.rs`: Mapea líneas Rust generadas a líneas originales `.fr` para traducir errores de `rustc --message-format=json`.
 
 ### 2. `crates/flowrust-runtime` (Runtime y Primitivas)
-- `error.rs`: `ApiError` unificado (`{ codigo, mensaje, detalles }`), `ValidationFailure`, mapeo automático de `sea_orm::DbErr` (incluyendo `409 Conflict` en restricciones únicas) y registro de errores internos.
+- `error.rs`: `ApiResponse<T>` (`{ success, message, data }`) con aplanado automático de `Page<T>` (`data: [...]` + `total`, `page`, `per_page`, `total_pages` en raíz, sin `data.items`), `ApiResult<T>`, `ApiCreated<T>`, `ok`, `ok_msg`, `created`, `created_msg`, `RawApiResult<T>`, `RawApiCreated<T>`, `raw_ok`, `raw_created`, `ApiError` unificado (`{ success: false, codigo, message, mensaje, detalles }`), `ValidationFailure`, mapeo automático de `sea_orm::DbErr` (incluyendo `409 Conflict` en restricciones únicas) y registro de errores internos.
 - `validation.rs`: Trait `Validatable` y extractor `ValidatedJson<T>` (`400` JSON inválido, `422` validación fallida).
 - `fluent_validation.rs`: `FluentValidator`, `ValidationResult`, `FluentField` y `RuleBuilder` con reglas encadenables (`.not_empty()`, `.min_len()`, `.max_len()`, `.email()`, `.inclusive_between()`, `.must()`, `.when()`, `.unless()`, `.with_message()`).
 - `mediator.rs`: `Command`, `Query`, `CommandHandler`, `QueryHandler` y `Mediator` (`send` / `query`).
@@ -566,6 +566,62 @@ mod productos_routes {
         let pq = PageQuery { page: q.page, per_page: q.pagesize }
         let page = paginate_select(sel, state.db, ref pq).await?
         return ok(page)
+    }
+}
+```
+
+### 22. Respuestas Estandarizadas (`ApiResponse`), Paginación Plana, `ApiResult` Personalizables y `use` con `.` (v0.1.11 – v0.1.12)
+- **Plantilla estándar automática (`ApiResult[T]` / `ApiCreated[T]`):** `ok(data)`, `ok_msg(data, msg)`, `created(data)` y `created_msg(data, msg)` envuelven las respuestas en `{ "success": true, "message": "...", "data": ... }`. Los errores (`ApiError`) devuelven `{ "success": false, "codigo": "...", "message": "...", "mensaje": "...", "detalles": ... }`.
+- **Paginación plana sin `data.items`:** Cuando `ok(page)` recibe un `Page[T]`, `ApiResponse` aplana automáticamente el JSON colocando el arreglo en `"data"` y `total`, `page`, `per_page`, `total_pages` al nivel raíz junto a `success` y `message`.
+- **Respuestas directas sin envoltorio:** Usa `RawApiResult[T]` / `RawApiCreated[T]` con `raw_ok(data)` / `raw_created(data)`.
+- **`ApiResult` personalizables:** El compilador soporta genéricos `[T, ...]` en `struct`, `type` de nivel superior y `fn`, además de notación con punto `.` en `use` (`use sea_orm.sea_query.{Alias, Expr}`).
+
+```flowrust
+use sea_orm.sea_query.{Alias, Expr}
+
+// 1. ApiResult personalizado definido por el usuario
+struct MiEnvelope[T] {
+    success: bool
+    message: string
+    payload: T
+}
+
+type MiApiResult[T] = Result[Json[MiEnvelope[T]], ApiError]
+
+fn mi_ok[T](payload: T, msg: string): MiApiResult[T] {
+    return Ok(Json(MiEnvelope {
+        success: true,
+        message: msg,
+        payload: payload,
+    }))
+}
+
+@group("/api/v1/demo")
+mod demo_routes {
+    // Plantilla estándar: { "success": true, "message": "Consulta lista", "data": "hola" }
+    @get("/std")
+    async fn std_endpoint(): ApiResult[string] {
+        return ok_msg("hola".to_string(), "Consulta lista")
+    }
+
+    // Paginación plana: { "success": true, "message": "OK", "data": [...], "total": ..., "page": 1, "per_page": 20, "total_pages": ... }
+    @get("/paginado")
+    async fn paginado(state: AppState, q: Query[PageQuery]): ApiResult[Page[ProductoModel]] {
+        let sel = Producto.find()
+        let page = paginate_select(sel, state.db, ref q).await?
+        return ok(page)
+    }
+
+    // Envoltorio personalizado del usuario
+    @get("/custom")
+    async fn custom_endpoint(): MiApiResult[long] {
+        return mi_ok(47, "Personalizado")
+    }
+
+    // JSON directo sin envoltorio
+    @get("/raw")
+    async fn raw_endpoint(): RawApiResult[string] {
+        return raw_ok("sin envoltorio".to_string())
     }
 }
 ```
