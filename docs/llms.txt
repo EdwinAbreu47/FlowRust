@@ -1,4 +1,4 @@
-# FlowRust (v0.1.13)
+# FlowRust (v0.1.14)
 
 > Lenguaje y framework web expresivo con sintaxis de bloques `{ }` sin `;` obligatorio que transpila a Rust nativo sobre Axum, SeaORM, Tokio, Mediator, FluentValidation, JWT y Argon2.
 
@@ -33,7 +33,7 @@
 - `jobs.rs`, `cron.rs`, `realtime.rs`, `uploads.rs`, `ws.rs`: `JobQueue`, `DatabaseJobStore` (`_flowrust_jobs` con reintentos), `spawn_cron_task` / `cron_matches` (`@cron`), `SseChannel`, `UploadConfig`/`parse_multipart_parts`, `RealtimeHub`, `RealtimeBackend` y `RedisRealtimeBackend` (`--features redis-pubsub` + `start_listener()`).
 
 ### 3. `crates/flowrust-cli` (CLI `flowrust`)
-- `new <nombre> [--template basic|vertical-slice]`: Crea proyecto base o Vertical Slice (`shared/`, `requests/`, `responses/`, FluentValidation, `.env`, JWT, Scalar).
+- `new <nombre> [--template basic|beginner|vertical-slice]`: Crea proyecto base, API CRUD simple estilo .NET (`beginner`) o Vertical Slice (`shared/`, `requests/`, `responses/`, FluentValidation, `.env`, JWT, Scalar).
 - `check [PATH]`: Carga `import`s, valida sintaxis y ejecuta `typecheck`.
 - `build [PATH]`: Transpila a `.flowrust/generated/` y compila con `cargo build` + Source Maps.
 - `run [PATH] [--watch]` y `dev [PATH]`: Ejecuta desde la raíz del proyecto (para `.env` y SQLite); con `dev` / `--watch` recarga automáticamente al guardar cambios en `.fr`.
@@ -77,6 +77,7 @@
 - **23 — Interoperabilidad con Crates Externos (`[dependencies]` + `use`)** (`specs/23-external-crates-interop.md`)
 - **24 — Sintaxis Moderna, Tipos Estándar y Ergonomía de Endpoints (`v1.0`)** (`specs/24-modern-syntax-sugar.md`)
 - **25 — LSP Inteligente, Coerción de Listas, Relaciones ORM, `@cron` y Seeders (`v0.1.2` / VS Code `v0.3.2`)** (`specs/25-lsp-ergonomics-cron-seeders.md`)
+- **26 — Ergonomía Estilo .NET / C# para Principiantes (`v0.1.14`)** (`specs/26-beginner-ergonomics.md`)
 
 ## Ejemplos Completos de Cada Tipo de Código en FlowRust
 
@@ -120,15 +121,16 @@ entity Note {
     owner: Option[User]
 }
 
-async fn crear_y_buscar(db: Arc[DatabaseConnection], uid: long, titulo: string): Result[NoteModel, ApiError] {
+async fn crear_y_buscar(db: DbContext, uid: long, titulo: string, resumen: string?): ApiResult[NoteModel] {
     let nuevo = NoteActiveModel {
         title: titulo,
+        summary: resumen ?? "Sin resumen",
         archived: false,
         owner_id: uid,
     }
     let guardado = nuevo.insert(db).await?
     let _actual = Note.get_or_404(db, guardado.id).await?
-    return Ok(guardado)
+    return ok(guardado)
 }
 ```
 
@@ -622,6 +624,41 @@ mod demo_routes {
     @get("/raw")
     async fn raw_endpoint(): RawApiResult[string] {
         return raw_ok("sin envoltorio".to_string())
+    }
+}
+```
+
+
+### 23. Ergonomía Estilo .NET / C# para Principiantes (v0.1.14 — 100% Retrocompatible)
+- **Tipos anulables `T?` y operador `??`:** `string?` / `long?` / `User?` equivalen a `Option[T]`, y `expr ?? "default"` equivale a `.unwrap_or_else(|| "default".to_string())`.
+- **Auto-préstamo (`ref`/`in`) en llamadas:** Las funciones que reciben `ref` o `in` (incluyendo `hash_password`, `verify_password`, `issue_token`, `verify_token`) pueden llamarse sin escribir `ref` en el argumento (`hash_password(dto.password)?`), manteniendo `ref` explícito 100% válido.
+- **Alias `DbContext` / `Db`:** Equivalente corto de `Arc[DatabaseConnection]`.
+- **Helpers fluidos estilo LINQ/EF Core:** `Option.or_not_found("...")?`, `Option.or_unauthorized("...")?`, `Option.or_bad_request("...")?`, `List.select(|x| ...)`, `List.where_items(|x| ...)`, `Entity.list_all(db)` y `Entity.delete_id(db, id)`.
+- **Plantilla `--template beginner`:** `flowrust new mi_api --template beginner` genera una API CRUD completa de un solo archivo sin `Mediator` ni `JWT`.
+
+```flowrust
+struct NoteResponseDto {
+    id: long
+    title: string
+    summary: string
+}
+
+@group("/api/v1/notes")
+mod notes_routes {
+    @get("/")
+    async fn list_notes(state: AppState): ApiResult[List[NoteResponseDto]] {
+        let rows = Note.list_all(state.db).await?
+        return ok(rows.select(|n| NoteResponseDto {
+            id: n.id,
+            title: n.title,
+            summary: n.summary ?? "Sin resumen",
+        }))
+    }
+
+    @delete("/{id}")
+    async fn delete_note(state: AppState, id: Path[long]): Result[StatusCode, ApiError] {
+        Note.delete_id(state.db, id).await?
+        return no_content()
     }
 }
 ```

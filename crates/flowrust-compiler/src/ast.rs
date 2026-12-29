@@ -242,6 +242,7 @@ pub enum UnaryOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryOp {
+    NullCoalesce,
     Or,
     And,
     Eq,

@@ -56,6 +56,7 @@ pub enum TokenKind {
     Arrow,     // ->
     Semicolon, // ;
     Question,  // ?
+    QuestionQuestion, // ??
     Pipe,      // |
 
     // Operadores
@@ -382,7 +383,14 @@ impl<'a> Lexer<'a> {
             }
             ',' => TokenKind::Comma,
             ';' => TokenKind::Semicolon,
-            '?' => TokenKind::Question,
+            '?' => {
+                if self.peek() == Some('?') {
+                    self.advance();
+                    TokenKind::QuestionQuestion
+                } else {
+                    TokenKind::Question
+                }
+            }
             '|' => TokenKind::Pipe,
             '+' => TokenKind::Plus,
             '*' => TokenKind::Star,

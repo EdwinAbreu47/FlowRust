@@ -519,6 +519,7 @@ fn infer_expr(
             let lt = infer_expr(env, left, scopes, errors);
             let rt = infer_expr(env, right, scopes, errors);
             match op {
+                BinaryOp::NullCoalesce => rt,
                 BinaryOp::And
                 | BinaryOp::Or
                 | BinaryOp::Eq

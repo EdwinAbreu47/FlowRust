@@ -405,21 +405,91 @@ fn cmd_new(name: &str, template: &str) {
         return;
     }
 
+    if template == "beginner" || template == "simple-api" {
+        let beginner_starter = r#"# API CRUD simple en FlowRust (Nivel 1 - estilo .NET Minimal API)
+
+@table("notes")
+entity Note {
+    @primary_key
+    id: long
+    title: string
+    summary: string?
+}
+
+struct CreateNoteDto {
+    @min_len(3)
+    title: string
+    summary: string?
+}
+
+struct NoteResponseDto {
+    id: long
+    title: string
+    summary: string
+}
+
+fn to_response(note: NoteModel): NoteResponseDto {
+    return NoteResponseDto {
+        id: note.id,
+        title: note.title,
+        summary: note.summary ?? "Sin resumen",
+    }
+}
+
+@group("/api/v1/notes")
+mod notes_routes {
+    @get("/")
+    async fn list_notes(state: AppState): ApiResult[List[NoteResponseDto]] {
+        let rows = Note.list_all(state.db).await?
+        return ok(rows.select(|n| to_response(n)))
+    }
+
+    @get("/{id}")
+    async fn get_note(state: AppState, id: Path[long]): ApiResult[NoteResponseDto] {
+        let note = Note.get_or_404(state.db, id).await?
+        return ok(to_response(note))
+    }
+
+    @post("/")
+    async fn create_note(state: AppState, dto: Validated[CreateNoteDto]): ApiCreated[NoteResponseDto] {
+        let model = NoteActiveModel {
+            title: dto.title,
+            summary: dto.summary,
+        }
+        let saved = model.insert(state.db).await?
+        return created(to_response(saved))
+    }
+
+    @delete("/{id}")
+    async fn delete_note(state: AppState, id: Path[long]): Result[StatusCode, ApiError] {
+        Note.delete_id(state.db, id).await?
+        return no_content()
+    }
+}
+"#;
+        if let Err(err) = fs::write(src_dir.join("main.fr"), beginner_starter) {
+            eprintln!("Error escribiendo src/main.fr: {err}");
+            process::exit(1);
+        }
+        println!("Proyecto Beginner CRUD '{name}' creado en './{name}'.");
+        return;
+    }
+
     let starter = r#"# Proyecto inicial FlowRust
 
 struct HealthDto {
-    status: str
-    service: str
+    status: string
+    service: string
 }
 
 @group("/api/v1")
 mod health_routes {
     @get("/health")
-    async fn health() -> Result[Json[HealthDto], ApiError] {
-        return Ok(Json(HealthDto {
+    async fn health(): ApiResult[HealthDto] {
+        return ok(HealthDto {
             status: "ok",
             service: "flowrust-api",
-        }))
+        })
     }
 }
 "#;

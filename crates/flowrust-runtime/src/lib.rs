@@ -3,6 +3,7 @@ pub mod cron;
 pub mod db;
 pub mod error;
 pub mod fluent_validation;
+pub mod helpers;
 pub mod jobs;
 pub mod mediator;
 pub mod middleware;
@@ -24,6 +25,7 @@ pub mod prelude {
         ValidationFailure, created, created_msg, no_content, ok, ok_msg, raw_created, raw_ok,
     };
     pub use crate::fluent_validation::{FluentField, FluentValidator, RuleBuilder, ValidationResult};
+    pub use crate::helpers::{OptionExt, VecExt};
     pub use crate::jobs::{BackgroundJob, JobQueue};
     pub use crate::mediator::{Command, CommandHandler, Mediator, Query, QueryHandler};
     pub use crate::middleware::{RateLimiter, build_cors_layer, rate_limit_middleware};

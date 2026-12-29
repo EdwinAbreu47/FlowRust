@@ -1,0 +1,5 @@
+[project]
+name = "hello_crud"
+version = "0.1.0"
+entry = "src/main.fr"
+database_driver = "sqlite"

@@ -280,8 +280,10 @@ struct Codegen {
     struct_string_fields: BTreeMap<String, std::collections::HashSet<String>>,
     struct_string_list_fields: BTreeMap<String, std::collections::HashSet<String>>,
     fn_string_list_params: BTreeMap<String, Vec<bool>>,
+    fn_ref_params: BTreeMap<String, Vec<bool>>,
     entity_relation_methods: std::collections::HashSet<String>,
     current_fn_returns_str: bool,
+    current_fn_returns_str_list: bool,
     mysql_mode: bool,
 }
 
@@ -289,6 +291,11 @@ impl Codegen {
     fn new() -> Self {
         let mut fn_string_list_params = BTreeMap::new();
         fn_string_list_params.insert("issue_token".to_string(), vec![false, false, true]);
+        let mut fn_ref_params = BTreeMap::new();
+        fn_ref_params.insert("hash_password".to_string(), vec![true]);
+        fn_ref_params.insert("verify_password".to_string(), vec![true, true]);
+        fn_ref_params.insert("issue_token".to_string(), vec![true, false, false]);
+        fn_ref_params.insert("verify_token".to_string(), vec![true, true]);
         Self {
             out: String::new(),
             indent: 0,
@@ -297,8 +304,10 @@ impl Codegen {
             struct_string_fields: BTreeMap::new(),
             struct_string_list_fields: BTreeMap::new(),
             fn_string_list_params,
+            fn_ref_params,
             entity_relation_methods: std::collections::HashSet::new(),
             current_fn_returns_str: false,
+            current_fn_returns_str_list: false,
             mysql_mode: false,
         }
     }
@@ -344,11 +353,13 @@ impl Codegen {
                 }
                 Item::Function(f) => {
                     self.record_fn_string_list_params(f);
+                    self.record_fn_ref_params(f);
                 }
                 Item::Mod(m) => {
                     for sub in &m.items {
                         if let Item::Function(f) = &sub.node {
                             self.record_fn_string_list_params(f);
+                            self.record_fn_ref_params(f);
                         }
                     }
                 }
@@ -963,6 +974,20 @@ impl Codegen {
         ));
         self.indent -= 1;
         self.line("}");
+        self.out.push('\n');
+        self.line("pub async fn list_all(db: &sea_orm::DatabaseConnection) -> Result<Vec<Model>, flowrust_runtime::error::ApiError> {");
+        self.indent += 1;
+        self.line("Self::find().all(db).await.map_err(Into::into)");
+        self.indent -= 1;
+        self.line("}");
+        self.out.push('\n');
+        self.line("pub async fn delete_id(db: &sea_orm::DatabaseConnection, id: i64) -> Result<(), flowrust_runtime::error::ApiError> {");
+        self.indent += 1;
+        self.line("let _ = Self::get_or_404(db, id).await?;");
+        self.line("Self::delete_by_id(id).exec(db).await?;");
+        self.line("Ok(())");
+        self.indent -= 1;
+        self.line("}");
         for rel in &relations {
             match rel {
                 EntityRel::BelongsTo { field_name, target_mod, .. } => {
@@ -1256,17 +1281,24 @@ impl Codegen {
         }
 
         let prev_ret_str = self.current_fn_returns_str;
+        let prev_ret_str_list = self.current_fn_returns_str_list;
         self.current_fn_returns_str = f
             .sig
             .return_type
             .as_ref()
             .is_some_and(|t| self.emit_type(&t.node) == "String");
+        self.current_fn_returns_str_list = f
+            .sig
+            .return_type
+            .as_ref()
+            .is_some_and(|t| self.emit_type(&t.node) == "Vec<String>");
 
         for stmt in &f.body {
             self.emit_stmt(&stmt.node)?;
         }
 
         self.current_fn_returns_str = prev_ret_str;
+        self.current_fn_returns_str_list = prev_ret_str_list;
         self.indent -= 1;
         self.line("}");
         Ok(())
@@ -1394,6 +1426,7 @@ impl Codegen {
                         "map" | "Map" | "Dict" | "Dictionary" => "HashMap".to_string(),
                         "DateTime" if generics.is_empty() => "DateTime<Utc>".to_string(),
                         "Guid" | "Uuid" if generics.is_empty() => "Uuid".to_string(),
+                        "Db" | "DbContext" if generics.is_empty() => "Arc<DatabaseConnection>".to_string(),
                         "Validated" if !generics.is_empty() => "ValidatedJson".to_string(),
                         "Query" if !generics.is_empty() => "axum::extract::Query".to_string(),
                         other => other.to_string(),
@@ -1437,7 +1470,13 @@ impl Codegen {
             }
             Stmt::Return(expr) => match expr {
                 Some(e) => {
-                    let mut val = self.emit_expr(&e.node)?;
+                    let mut val = if self.current_fn_returns_str_list
+                        && let Expr::List(elems) = &e.node
+                    {
+                        self.emit_string_list_expr(elems)?
+                    } else {
+                        self.emit_expr(&e.node)?
+                    };
                     if self.current_fn_returns_str && matches!(e.node, Expr::Str(_)) {
                         val = format!("{val}.to_string()");
                     }
@@ -1546,8 +1585,15 @@ impl Codegen {
             Expr::Ref(inner) => format!("&{}", self.emit_expr(&inner.node)?),
             Expr::Binary { left, op, right } => {
                 let l = self.emit_expr(&left.node)?;
-                let r = self.emit_expr(&right.node)?;
+                let mut r = self.emit_expr(&right.node)?;
+                if *op == BinaryOp::NullCoalesce {
+                    if matches!(right.node, Expr::Str(_)) {
+                        r = format!("{r}.to_string()");
+                    }
+                    return Ok(format!("({l}).unwrap_or_else(|| {r})"));
+                }
                 let op_str = match op {
+                    BinaryOp::NullCoalesce => unreachable!(),
                     BinaryOp::Or => "||",
                     BinaryOp::And => "&&",
                     BinaryOp::Eq => "==",
@@ -1567,18 +1613,26 @@ impl Codegen {
             Expr::Call { callee, args } => {
                 let c = self.emit_expr(&callee.node)?;
                 let param_flags = self.fn_string_list_params.get(&c).cloned();
+                let ref_flags = self.fn_ref_params.get(&c).cloned();
                 let mut emitted_args = args
                     .iter()
                     .enumerate()
                     .map(|(idx, arg)| {
-                        if param_flags.as_ref().and_then(|f| f.get(idx)).copied() == Some(true)
+                        let mut val = if param_flags.as_ref().and_then(|f| f.get(idx)).copied() == Some(true)
                             && let Expr::List(elems) = &arg.node
                         {
-                            return self.emit_string_list_expr(elems);
+                            self.emit_string_list_expr(elems)?
+                        } else {
+                            self.emit_expr(&arg.node)?
+                        };
+                        if ref_flags.as_ref().and_then(|f| f.get(idx)).copied() == Some(true)
+                            && !matches!(arg.node, Expr::Ref(_))
+                        {
+                            val = format!("&{val}");
                         }
-                        self.emit_expr(&arg.node)
+                        Ok(val)
                     })
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .collect::<Result<Vec<_>, CompileError>>()?;
                 if c == "paginate_select" && emitted_args.len() >= 2 && is_arc_db_expr(&emitted_args[1]) {
                     emitted_args[1] = format!("{}.as_ref()", emitted_args[1]);
                 }
@@ -1697,6 +1751,28 @@ impl Codegen {
             .collect();
         if flags.iter().any(|b| *b) {
             self.fn_string_list_params.insert(f.sig.name.clone(), flags);
+        }
+    }
+
+    fn record_fn_ref_params(&mut self, f: &FnDecl) {
+        let flags: Vec<bool> = f
+            .sig
+            .params
+            .iter()
+            .map(|p| match &p.node {
+                Param::Typed { pattern, .. } => matches!(
+                    pattern,
+                    ParamPattern::Ident {
+                        by_ref: true,
+                        mutable: false,
+                        ..
+                    }
+                ),
+                Param::SelfParam { .. } => false,
+            })
+            .collect();
+        if flags.iter().any(|b| *b) {
+            self.fn_ref_params.insert(f.sig.name.clone(), flags);
         }
     }
 
@@ -2652,6 +2728,52 @@ fn mi_ok[T](payload: T, msg: string): MiResult[T] {
         assert!(rust.contains("pub type MiResult<T> = Result<Json<MiEnvelope<T>>, ApiError>;"));
         assert!(rust.contains("fn mi_ok<T>(payload: T, msg: String) -> MiResult<T>"));
     }
+
+    #[test]
+    fn dotnet_style_beginner_ergonomics_are_backwards_compatible() {
+        let src = r#"entity Note {
+    @primary_key
+    id: long
+    title: string
+    summary: string?
+}
+
+struct NoteService {
+    db: DbContext
+}
+
+fn check_secret(in secret: string): string {
+    return secret.to_string()
+}
+
+fn default_roles(): List[string] {
+    return ["member", "reader"]
+}
+
+async fn demo(state: AppState, raw_secret: string, opt: string?): ApiResult[string] {
+    let _a = check_secret(raw_secret)
+    let _b = check_secret(ref raw_secret)
+    let _h = hash_password(raw_secret)?
+    let _roles = default_roles()
+    let _notes = Note.list_all(state.db).await?
+    Note.delete_id(state.db, 1).await?
+    let label = opt ?? "sin resumen"
+    return ok(label)
+}
+"#;
+        let program = crate::parse_source(src).unwrap();
+        crate::typecheck::check_program(&program).unwrap();
+        let rust = super::generate_rust(&program).unwrap();
+        assert!(rust.contains("pub summary: Option<String>,"));
+        assert!(rust.contains("pub db: Arc<DatabaseConnection>,"));
+        assert!(rust.contains("fn check_secret(secret: &str) -> String"));
+        assert!(rust.contains("return vec![\"member\".to_string(), \"reader\".to_string()];"));
+        assert!(rust.contains("check_secret(&raw_secret)"));
+        assert!(rust.contains("hash_password(&raw_secret)?"));
+        assert!(rust.contains("Note::list_all(state.db.as_ref()).await?"));
+        assert!(rust.contains("Note::delete_id(state.db.as_ref(), 1).await?"));
+        assert!(rust.contains("(opt).unwrap_or_else(|| \"sin resumen\".to_string())"));
+    }
 }
 
 fn format_generic_params(generics: &[String]) -> String {
@@ -2665,7 +2787,18 @@ fn format_generic_params(generics: &[String]) -> String {
 fn is_seaorm_db_method(method: &str) -> bool {
     matches!(
         method,
-        "insert" | "update" | "delete" | "save" | "all" | "one" | "exec" | "count" | "paginate" | "get_or_404"
+        "insert"
+            | "update"
+            | "delete"
+            | "save"
+            | "all"
+            | "one"
+            | "exec"
+            | "count"
+            | "paginate"
+            | "get_or_404"
+            | "list_all"
+            | "delete_id"
     )
 }
 

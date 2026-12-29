@@ -5,11 +5,17 @@ entity Note {
     @primary_key
     id: long
     title: string
-    content: string
+    summary: string?
 }
 
 @group("/api/v1/notes")
 mod notes_routes {
+    @get("/")
+    async fn list_notes(state: AppState): ApiResult[List[NoteResponseDto]] {
+        let rows = Note.list_all(state.db).await?
+        return ok(rows.select(|n| to_note_response(n)))
+    }
+
     @get("/{id}")
     async fn get_note(state: AppState, id: Path[long]): ApiResult[NoteResponseDto] {
         let note = Note.get_or_404(state.db, id).await?
@@ -20,16 +26,24 @@ mod notes_routes {
     async fn create_note(state: AppState, dto: Validated[CreateNoteDto]): ApiCreated[NoteResponseDto] {
         let model = NoteActiveModel {
             title: dto.title,
-            content: dto.content,
-            archived: false,
-            owner_id: 1,
+            summary: dto.summary ?? "Sin resumen",
         }
         let saved = model.insert(state.db).await?
         return created(to_note_response(saved))
     }
+
+    @delete("/{id}")
+    async fn delete_note(state: AppState, id: Path[long]): Result[StatusCode, ApiError] {
+        Note.delete_id(state.db, id).await?
+        return no_content()
+    }
 }`,
-    rs: `// Retorno ':' -> '->', tipos estándar ('long' -> 'i64', 'string' -> 'String'),
-// extractores cortos y '*ActiveModel' sin boilerplate:
+    rs: `// Retorno ':', tipos 'string?', operador '??', '.select(...)' estilo LINQ y CRUD directo:
+pub async fn list_notes(State(ref state): State<AppState>) -> ApiResult<Vec<NoteResponseDto>> {
+    let rows = Note::list_all(state.db.as_ref()).await?;
+    return ok(rows.select(|n| to_note_response(n)));
+}
+
 pub async fn get_note(
     State(ref state): State<AppState>,
     Path(id): Path<i64>,
@@ -44,13 +58,19 @@ pub async fn create_note(
 ) -> ApiCreated<NoteResponseDto> {
     let model = NoteActiveModel {
         title: Set(dto.title),
-        content: Set(dto.content),
-        archived: Set(false),
-        owner_id: Set(1),
+        summary: Set((dto.summary).unwrap_or_else(|| "Sin resumen".to_string())),
         ..Default::default()
     };
     let saved = model.insert(state.db.as_ref()).await?;
     return created(to_note_response(saved));
+}
+
+pub async fn delete_note(
+    State(ref state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    Note::delete_id(state.db.as_ref(), id).await?;
+    return no_content();
 }`
   },
   crates: {
@@ -205,7 +225,7 @@ impl Command for CreateTaskCmd {
 }
 
 struct CreateTaskHandler {
-    db: Arc[DatabaseConnection]
+    db: DbContext
 }
 
 impl CommandHandler[CreateTaskCmd] for CreateTaskHandler {

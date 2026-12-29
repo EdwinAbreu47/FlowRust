@@ -587,7 +587,7 @@ impl Parser {
         let start = self.peek().span;
 
         if self.is_self_param_ahead() {
-            let by_ref = if matches!(self.peek_kind(), TokenKind::Ref) {
+            let by_ref = if matches!(self.peek_kind(), TokenKind::Ref | TokenKind::In) {
                 self.advance();
                 true
             } else {
@@ -616,7 +616,7 @@ impl Parser {
     fn is_self_param_ahead(&self) -> bool {
         match self.peek_kind() {
             TokenKind::Ident(s) if s == "self" => true,
-            TokenKind::Ref | TokenKind::Mut => {
+            TokenKind::Ref | TokenKind::In | TokenKind::Mut => {
                 matches!(self.peek_next_kind(), Some(TokenKind::Ident(s)) if s == "self")
             }
             _ => false,
@@ -624,7 +624,7 @@ impl Parser {
     }
 
     fn parse_param_pattern(&mut self) -> Result<ParamPattern, CompileError> {
-        let by_ref = if matches!(self.peek_kind(), TokenKind::Ref) {
+        let by_ref = if matches!(self.peek_kind(), TokenKind::Ref | TokenKind::In) {
             self.advance();
             true
         } else {
@@ -705,10 +705,22 @@ impl Parser {
                 .span;
         }
 
-        Ok(Spanned::new(
+        let mut ty = Spanned::new(
             TypeExpr::Named { path, generics },
             start.merge(end),
-        ))
+        );
+        while matches!(self.peek_kind(), TokenKind::Question) {
+            let q = self.advance();
+            let span = ty.span.merge(q.span);
+            ty = Spanned::new(
+                TypeExpr::Named {
+                    path: vec!["Option".to_string()],
+                    generics: vec![ty],
+                },
+                span,
+            );
+        }
+        Ok(ty)
     }
 
     fn parse_block(&mut self) -> Result<Block, CompileError> {
@@ -1219,19 +1231,20 @@ impl Parser {
 
 fn infix_binding_power(kind: &TokenKind) -> Option<(BinaryOp, u8, u8)> {
     Some(match kind {
-        TokenKind::Or => (BinaryOp::Or, 1, 2),
-        TokenKind::And => (BinaryOp::And, 3, 4),
-        TokenKind::EqEq => (BinaryOp::Eq, 5, 6),
-        TokenKind::NotEq => (BinaryOp::NotEq, 5, 6),
-        TokenKind::Lt => (BinaryOp::Lt, 5, 6),
-        TokenKind::LtEq => (BinaryOp::LtEq, 5, 6),
-        TokenKind::Gt => (BinaryOp::Gt, 5, 6),
-        TokenKind::GtEq => (BinaryOp::GtEq, 5, 6),
-        TokenKind::Plus => (BinaryOp::Add, 7, 8),
-        TokenKind::Minus => (BinaryOp::Sub, 7, 8),
-        TokenKind::Star => (BinaryOp::Mul, 9, 10),
-        TokenKind::Slash => (BinaryOp::Div, 9, 10),
-        TokenKind::Percent => (BinaryOp::Mod, 9, 10),
+        TokenKind::QuestionQuestion => (BinaryOp::NullCoalesce, 1, 2),
+        TokenKind::Or => (BinaryOp::Or, 3, 4),
+        TokenKind::And => (BinaryOp::And, 5, 6),
+        TokenKind::EqEq => (BinaryOp::Eq, 7, 8),
+        TokenKind::NotEq => (BinaryOp::NotEq, 7, 8),
+        TokenKind::Lt => (BinaryOp::Lt, 7, 8),
+        TokenKind::LtEq => (BinaryOp::LtEq, 7, 8),
+        TokenKind::Gt => (BinaryOp::Gt, 7, 8),
+        TokenKind::GtEq => (BinaryOp::GtEq, 7, 8),
+        TokenKind::Plus => (BinaryOp::Add, 9, 10),
+        TokenKind::Minus => (BinaryOp::Sub, 9, 10),
+        TokenKind::Star => (BinaryOp::Mul, 11, 12),
+        TokenKind::Slash => (BinaryOp::Div, 11, 12),
+        TokenKind::Percent => (BinaryOp::Mod, 11, 12),
         _ => return None,
     })
 }

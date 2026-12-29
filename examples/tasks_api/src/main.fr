@@ -21,7 +21,7 @@ entity Task {
     completed: bool
     owner_id: long
     @belongs_to(entity = "User", from = "owner_id", to = "id")
-    owner: Option[User]
+    owner: User?
 }
 
 struct CreateTaskDto {
@@ -56,7 +56,7 @@ impl Command for CreateTaskCmd {
 }
 
 struct CreateTaskHandler {
-    db: Arc[DatabaseConnection]
+    db: DbContext
 }
 
 impl CommandHandler[CreateTaskCmd] for CreateTaskHandler {
@@ -85,7 +85,7 @@ impl Query for ListTasksQuery {
 }
 
 struct ListTasksHandler {
-    db: Arc[DatabaseConnection]
+    db: DbContext
 }
 
 impl QueryHandler[ListTasksQuery] for ListTasksHandler {
@@ -95,12 +95,12 @@ impl QueryHandler[ListTasksQuery] for ListTasksHandler {
         .all(self.db)
         .await?
 
-        let items = rows.into_iter().map(|t| TaskResponseDto {
+        let items = rows.select(|t| TaskResponseDto {
             id: t.id,
             title: t.title,
             completed: t.completed,
             owner_id: t.owner_id,
-        }).collect()
+        })
 
         return Ok(items)
     }
@@ -132,13 +132,13 @@ mod auth_routes {
     state: AppState,
     dto: Validated[RegisterDto]
     ): ApiCreated[AuthResponseDto] {
-        let hashed = hash_password(ref dto.password)?
+        let hashed = hash_password(dto.password)?
         let user = UserActiveModel {
             email: dto.email,
             password_hash: hashed,
         }
         let saved = user.insert(state.db).await?
-        let token = issue_token(ref state.jwt, saved.id.to_string(), vec_member_roles())?
+        let token = issue_token(state.jwt, saved.id.to_string(), ["member"])?
         return created(AuthResponseDto {
             access_token: token,
             token_type: "Bearer",
@@ -150,32 +150,23 @@ mod auth_routes {
     state: AppState,
     dto: Validated[LoginDto]
     ): ApiResult[AuthResponseDto] {
-        let found = User.find()
+        let user = User.find()
         .filter(UserColumn.Email.eq(dto.email))
         .one(state.db)
         .await?
+        .or_unauthorized("Invalid credentials")?
 
-        if found.is_none() {
-            return Err(ApiError.unauthorized("Invalid credentials"))
-        }
-        let user = found.unwrap()
-        let is_valid = verify_password(ref dto.password, ref user.password_hash)?
+        let is_valid = verify_password(dto.password, user.password_hash)?
         if not is_valid {
             return Err(ApiError.unauthorized("Invalid credentials"))
         }
 
-        let token = issue_token(ref state.jwt, user.id.to_string(), vec_member_roles())?
+        let token = issue_token(state.jwt, user.id.to_string(), ["member"])?
         return ok(AuthResponseDto {
             access_token: token,
             token_type: "Bearer",
         })
     }
-}
-
-fn vec_member_roles(): List[string] {
-    let mut roles: List[string] = Vec.new()
-    roles.push("member".to_string())
-    return roles
 }
 
 @group("/api/v1/tasks")
@@ -215,8 +206,7 @@ mod tasks_routes {
     id: Path[long]
     ): Result[StatusCode, ApiError] {
         let _owner_id = auth.user_id()?
-        let _task = Task.get_or_404(state.db, id).await?
-        Task.delete_by_id(id).exec(state.db).await?
+        Task.delete_id(state.db, id).await?
         return no_content()
     }
 }
